@@ -48,7 +48,14 @@ if (core) out.kavach = core;
 const accounts = opt('deployments/11155111-accounts.json');
 if (accounts) out.accounts = accounts;
 
-writeFileSync(join(shared, 'addresses.json'), JSON.stringify(out, null, 2) + '\n');
+// Merge: keep every top-level key other workstreams own (e.g. "ens"); replace only the keys written here.
+const addrPath = join(shared, 'addresses.json');
+const existing = existsSync(addrPath) ? JSON.parse(readFileSync(addrPath, 'utf8')) : {};
+const merged = { ...existing, ...out };
+for (const k of Object.keys(existing)) {
+  if (!(k in out)) console.log(`kept shared/addresses.json key "${k}" (not owned by contracts/)`);
+}
+writeFileSync(addrPath, JSON.stringify(merged, null, 2) + '\n');
 console.log('wrote shared/addresses.json');
 
 // ABIs: exported for our own contracts once they are built.
