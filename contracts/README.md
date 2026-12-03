@@ -49,13 +49,73 @@ The oracle and tick math come from Uniswap's official `0.8` branches of `v3-core
 ## Deploy order
 
 1. `script/DeployTokensAndPool.s.sol`: kUSDC, kWETH, pool, liquidity, observation cardinality. **Done:** block 12264448.
-2. Bloxchain accounts (`script/bloxchain/`, TypeScript, not yet written): treasury, alpha, gamma, delta. Writes `deployments/11155111-accounts.json` (`treasury, alpha, gamma, delta, guardian, risk`).
+2. `script/bloxchain/setup.ts accounts`: clones treasury, alpha, gamma, delta from the official Bloxchain `BasicFactory` (deterministic index 0..3; owner = owner EOA, broadcaster = guardian, 24h time-lock). Writes `deployments/11155111-accounts.json`.
 3. `script/DeployCore.s.sol`: predicts the CREATE2 router address, deploys `Config(router = predicted)`, deploys `FleetCap`, CREATE2-deploys the router through `0x4e59b448…956C`, then calls `initialize`.
-4. `node script/export-shared.mjs`: writes `shared/addresses.json` and `shared/abis/`.
+4. `script/bloxchain/setup.ts configure`: guard batch, role batch and router approvals on every account (below).
+5. `node script/export-shared.mjs`: writes `shared/addresses.json` and `shared/abis/`.
+
+## Bloxchain accounts (`script/bloxchain/setup.ts`)
+
+Every configuration change is a meta-tx that the **owner signs** and the **guardian (broadcaster) submits**. Both steps read chain state first and send only what is missing, so re-running is safe. A re-run of `configure` also tops each allowance back up to the position cap after trades have used it.
+
+| Account | Registered + whitelisted | Roles and grants |
+|---|---|---|
+| alpha, gamma, delta | `KavachRouter.propose(Trade)` → router only; `approve(address,uint256)` → kUSDC, kWETH only | `KAVACH_TRADER` (agent EOA, 1 wallet): may **sign** propose only. `KAVACH_RELAYER` (relayer EOA): may **submit** propose only. OWNER signs + BROADCASTER submits `approve` (allowance = position cap). |
+| treasury | `Config.queueChange`, `Config.cancelChange` → Config only | OWNER signs + BROADCASTER submits. Config's own 24h time-lock still applies to every queued change. |
+
+Nothing else is registered, granted or whitelisted. There is no `transfer`, no native-ETH transfer grant, and no attached-payment recipient. `configure` ends by reading everything back and fails on any extra permission or whitelist target.
+
+The local dry run (Anvil fork of Sepolia, dev accounts unlocked, no keys) also runs `demo`. The allowed action: the alpha agent signs `propose(100 kUSDC → kWETH)`, the relayer submits it, and the trade executes. Refused actions:
+
+| Attempt | Refused with |
+|---|---|
+| agent signs `kUSDC.transfer(attacker)` | `NoPermission` |
+| agent signs `SwapRouter02.exactInputSingle(recipient = attacker)` | `ResourceNotFound` (selector not registered) |
+| agent signs `propose` aimed at the attacker | `TargetNotWhitelisted` |
+| agent signs `propose` carrying 1 wei | inner call FAILED; the account's ETH is unchanged |
+| agent signs `kUSDC.approve(attacker, max)` | `NoPermission` |
+| gamma's key signs for the alpha account | `SignerNotAuthorized` |
+| relayer submits an owner-signed role batch | `NoPermission` (only the broadcaster may) |
+
+Measured gas on the fork:
+
+| Operation | Gas |
+|---|---|
+| `cloneBlox` | 76.7M (sent with 100M) |
+| guard batch | about 10M |
+| trader role batch | about 18M |
+| `approve` via `requestAndApproveExecution` | about 1.4M outer, 128k inner |
+| `propose` via `requestAndApproveExecution` | about 2.7–3.2M outer, about 1M inner |
+
+Agents should sign propose meta-txs with an inner `gasLimit` of 3M and operationType `keccak256("KAVACH_PROPOSE")`.
+
+```bash
+# all commands from contracts/;  S="npx --prefix script/bloxchain tsx script/bloxchain/setup.ts"
+(cd script/bloxchain && npm ci)
+
+# local dry run: Anvil fork of Sepolia (dev accounts unlocked, no keys)
+anvil --fork-url $SEPOLIA_RPC &
+mkdir -p deployments/local && cp deployments/11155111-tokens-pool.json deployments/local/
+$S accounts                                     # writes deployments/local/
+KAVACH_DEPLOYMENTS_DIR=deployments/local forge script script/DeployCore.s.sol \
+  --rpc-url http://127.0.0.1:8545 --unlocked --sender 0xf39Fd6e51aad88F6F4ce6aB8827279cffFb92266 --broadcast
+rm -rf broadcast/DeployCore.s.sol cache/DeployCore.s.sol   # fork shares chain id 11155111: drop its records
+$S configure && $S demo
+
+# Sepolia (addresses only in env; owner/guardian keys come from the Foundry keystores, passwords prompted)
+export SEPOLIA_RPC=... GUARDIAN_ADDRESS=... RECOVERY_ADDRESS=... RISK_ADDRESS=... RELAYER_ADDRESS=... \
+       ALPHA_SIGNER=... GAMMA_SIGNER=...          # optional DELTA_SIGNER (else added at spawn by re-running configure)
+$S accounts  --network sepolia --dry-run        # read-only: predicted addresses + gas price
+$S accounts  --network sepolia                  # prints gas price, asks "yes", 4 clones
+forge script script/DeployCore.s.sol --rpc-url sepolia --account owner --sender <owner> --broadcast --verify
+$S configure --network sepolia --dry-run
+$S configure --network sepolia                  # owner signs, guardian submits; asks "yes"
+```
 
 ## Known limitations
 
 - **Standing allowance.** Each trader account gives KavachRouter a standing ERC-20 allowance per token equal to that token's position cap, so `recall` can return swap proceeds as well as the original allocation. A bug in KavachRouter could therefore pull up to the position cap of each token from each trader account. The router has no other way to move these funds: swaps pay only the account itself (balance-delta checked), and `recall` pays only `Config.treasury`, guardian only. Changing the router address in Config does not move these allowances; a new router needs fresh approvals through Bloxchain (owner signs, guardian submits).
+- **Two-person approve grant.** Owner + guardian together can set any allowance on kUSDC/kWETH from a trader account, as they can make any Bloxchain change through the instant meta-tx path. This is assumption 1: owner and guardian are not compromised together.
 - **Thin test pool.** A 30-min TWAP on a test pool is cheaper to move than on mainnet (assumption 4).
 - **Unaudited** hackathon code; B assumes these contracts are correct.
 

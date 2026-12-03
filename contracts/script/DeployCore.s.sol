@@ -17,6 +17,8 @@ import {IFleetCap} from "../src/interfaces/IFleetCap.sol";
 /// @dev Inputs: config/sepolia.json, deployments/11155111-tokens-pool.json, deployments/11155111-accounts.json
 ///      (written by the Bloxchain setup script). Run:
 ///      forge script script/DeployCore.s.sol --rpc-url sepolia --account owner --sender <owner> --broadcast --verify
+///      KAVACH_DEPLOYMENTS_DIR (default "deployments") lets a local Anvil dry run read and write deployments/local/
+///      instead of the real Sepolia files.
 contract DeployCore is Script {
     error WrongChain(uint256 chainId);
     error Create2Failed();
@@ -41,8 +43,10 @@ contract DeployCore is Script {
     function run() external returns (Core memory c) {
         string memory cfg = vm.readFile(string.concat(vm.projectRoot(), "/config/sepolia.json"));
         if (block.chainid != vm.parseJsonUint(cfg, ".chainId")) revert WrongChain(block.chainid);
-        string memory tp = vm.readFile(string.concat(vm.projectRoot(), "/deployments/11155111-tokens-pool.json"));
-        string memory ac = vm.readFile(string.concat(vm.projectRoot(), "/deployments/11155111-accounts.json"));
+        string memory dir =
+            string.concat(vm.projectRoot(), "/", vm.envOr("KAVACH_DEPLOYMENTS_DIR", string("deployments")));
+        string memory tp = vm.readFile(string.concat(dir, "/11155111-tokens-pool.json"));
+        string memory ac = vm.readFile(string.concat(dir, "/11155111-accounts.json"));
 
         Accounts memory a = Accounts({
             treasury: vm.parseJsonAddress(ac, ".treasury"),
@@ -62,7 +66,7 @@ contract DeployCore is Script {
         console2.log("Config        ", c.config);
         console2.log("FleetCap      ", c.fleetCap);
         console2.log("KavachRouter  ", c.router);
-        if (vm.isContext(VmSafe.ForgeContext.ScriptBroadcast)) _write(c);
+        if (vm.isContext(VmSafe.ForgeContext.ScriptBroadcast)) _write(c, dir);
     }
 
     /// @notice CREATE2 address of KavachRouter for a deployer EOA. Depends on no nonce.
@@ -140,11 +144,11 @@ contract DeployCore is Script {
         );
     }
 
-    function _write(Core memory c) internal {
+    function _write(Core memory c, string memory dir) internal {
         string memory k = "core";
         vm.serializeAddress(k, "config", c.config);
         vm.serializeAddress(k, "fleetCap", c.fleetCap);
         string memory out = vm.serializeAddress(k, "router", c.router);
-        vm.writeJson(out, string.concat(vm.projectRoot(), "/deployments/11155111-core.json"));
+        vm.writeJson(out, string.concat(dir, "/11155111-core.json"));
     }
 }
