@@ -20,5 +20,18 @@
     "seedKWeth": 300,
     "seedKUsdc": 900000,
     "observationCardinalityNext": 100
+  },
+  "_kavachNote": "Initial Config values. Amounts in whole tokens (kUSDC 6dp, kWETH 18dp). Later changes go through Config's 24h time-lock.",
+  "kavach": {
+    "routerSalt": "kavach.router.v1",
+    "create2Deployer": "0x4e59b44847b379578588920cA78FbF26c0B4956C",
+    "cFleetKUsdc": 10000,
+    "t1KUsdc": 500,
+    "t2KUsdc": 2000,
+    "sMaxBps": 100,
+    "twapWindowSec": 1800,
+    "holdPeriodSec": 3600,
+    "positionCapKWeth": 5,
+    "positionCapKUsdc": 20000
   }
 }

@@ -200,7 +200,6 @@ contract ConfigTest is Fixture {
     // ------------------------------------------------------------ allowlists
 
     function test_traderAddAndRemove() public {
-        address delta = makeAddr("deltaAccount");
         _changeNow(config.TRADER(), abi.encode(delta, true));
         assertTrue(config.isTrader(delta));
         _changeNow(config.TRADER(), abi.encode(delta, false));
@@ -292,6 +291,84 @@ contract ConfigTest is Fixture {
         assertLt(g - gasleft(), 1_000_000);
         (, bool critical) = config.bound();
         assertFalse(critical);
+    }
+
+    // ------------------------------------------------------------ pre-provisioned agent slot
+
+    function test_slot_inactiveUntilActivated() public view {
+        assertTrue(config.isSlot(delta));
+        assertFalse(config.isTrader(delta));
+    }
+
+    /// Activation is instant and changes nothing but delta's trader flag: B and every rule value are unchanged.
+    function test_slot_activationLeavesBoundUnchanged() public {
+        (uint256 bBefore, bool cBefore) = config.bound();
+        bytes32 rulesBefore = _rulesHash();
+
+        vm.expectEmit(address(config));
+        emit IConfig.AgentActivated(delta, guardian);
+        vm.prank(guardian);
+        config.activate(delta);
+
+        assertTrue(config.isTrader(delta));
+        assertFalse(config.isSlot(delta));
+        (uint256 bAfter, bool cAfter) = config.bound();
+        assertEq(bAfter, bBefore);
+        assertEq(bAfter, 130e6);
+        assertEq(cAfter, cBefore);
+        assertEq(_rulesHash(), rulesBefore);
+        assertEq(config.pendingChanges().length, 0);
+    }
+
+    function test_slot_onlyGuardian() public {
+        vm.prank(owner);
+        vm.expectRevert(Config.NotGuardian.selector);
+        config.activate(delta);
+        vm.prank(risk);
+        vm.expectRevert(Config.NotGuardian.selector);
+        config.activate(delta);
+    }
+
+    function test_slot_onlyOnceAndOnlySlots() public {
+        vm.startPrank(guardian);
+        config.activate(delta);
+        vm.expectRevert(abi.encodeWithSelector(Config.NotSlot.selector, delta));
+        config.activate(delta);
+        vm.expectRevert(abi.encodeWithSelector(Config.NotSlot.selector, attacker));
+        config.activate(attacker); // cannot add an arbitrary trader instantly
+        vm.stopPrank();
+        assertFalse(config.isTrader(attacker));
+    }
+
+    /// Activating a frozen-then-fired agent's replacement does not unfreeze anything.
+    function test_slot_activationDoesNotUnfreeze() public {
+        vm.prank(risk);
+        config.freeze(gamma);
+        vm.prank(guardian);
+        config.activate(delta);
+        assertTrue(config.frozen(gamma));
+        assertFalse(config.paused());
+    }
+
+    function _rulesHash() internal view returns (bytes32) {
+        return keccak256(
+            abi.encode(
+                config.cFleet(),
+                config.t1(),
+                config.t2(),
+                config.sMaxBps(),
+                config.twapWindow(),
+                config.holdPeriod(),
+                config.positionCap(address(weth)),
+                config.positionCap(address(usdc)),
+                config.poolFor(address(usdc), address(weth), 3000),
+                config.router(),
+                config.treasury(),
+                config.guardian(),
+                config.risk(),
+                config.owner()
+            )
+        );
     }
 
     // ------------------------------------------------------------ fuzz

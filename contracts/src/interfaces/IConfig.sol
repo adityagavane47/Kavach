@@ -11,6 +11,7 @@ interface IConfig {
     event FleetUnpaused();
     event AgentFrozen(address indexed account, address by);
     event AgentUnfrozen(address indexed account);
+    event AgentActivated(address indexed account, address by);
     event BoundUpdated(uint256 bound);
 
     function owner() external view returns (address);
@@ -32,11 +33,13 @@ interface IConfig {
     function paused() external view returns (bool);
     function frozen(address account) external view returns (bool);
     function isTrader(address account) external view returns (bool);
+    function isSlot(address account) external view returns (bool);
     function positionCap(address token) external view returns (uint256);
     function poolFor(address tokenA, address tokenB, uint24 fee) external view returns (address);
 
     function pause() external;
     function freeze(address account) external;
+    function activate(address account) external;
 
     function bound() external view returns (uint256 b, bool criticalChangePending);
 }

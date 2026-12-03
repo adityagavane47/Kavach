@@ -18,6 +18,7 @@ abstract contract Fixture is Test {
     address internal alpha = makeAddr("alphaAccount");
     address internal gamma = makeAddr("gammaAccount");
     address internal attacker = makeAddr("attacker");
+    address internal delta = makeAddr("deltaAccount");
 
     TestToken internal usdc;
     TestToken internal weth;
@@ -39,11 +40,15 @@ abstract contract Fixture is Test {
         factory = new MockFactory();
         pool = new MockPool();
         factory.setPool(address(usdc), address(weth), 3000, address(pool));
+        _beforeConfig();
         config = new Config(address(usdc), address(factory), _defaults());
         cap = new FleetCap(IConfig(address(config)));
     }
 
-    function _defaults() internal view returns (Config.InitParams memory p) {
+    /// @dev Hook for fixtures that must know addresses (e.g. the router's CREATE2 address) before Config exists.
+    function _beforeConfig() internal virtual {}
+
+    function _defaults() internal view virtual returns (Config.InitParams memory p) {
         p.owner = owner;
         p.guardian = guardian;
         p.risk = risk;
@@ -58,6 +63,8 @@ abstract contract Fixture is Test {
         p.traders = new address[](2);
         p.traders[0] = alpha;
         p.traders[1] = gamma;
+        p.slots = new address[](1);
+        p.slots[0] = delta;
         p.pairTokenA = new address[](1);
         p.pairTokenB = new address[](1);
         p.pairFee = new uint24[](1);

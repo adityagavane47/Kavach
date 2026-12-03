@@ -11,6 +11,9 @@ import {KavachChecks} from "./lib/KavachChecks.sol";
 ///         Every rule change goes through this contract's own time-lock: queue -> DELAY (24h) -> execute.
 ///         This holds even if the owner's Bloxchain account uses its instant meta-tx path.
 ///         Pause and freeze are instant; unpause and unfreeze are time-locked rule changes.
+///         Pre-provisioned agent slots: accounts registered at deploy as inactive traders. The guardian can
+///         activate one instantly; activation only flips that slot to an active trader. It changes no cap,
+///         threshold, pair, role or other value, so the loss bound is unchanged (the fleet cap is shared).
 /// @dev Owned by the treasury Bloxchain account. No delegatecall, no upgrade path. Unaudited hackathon code.
 contract Config is IConfig {
     using EnumerableSet for EnumerableSet.UintSet;
@@ -65,6 +68,7 @@ contract Config is IConfig {
     error TooEarly(uint256 eta);
     error ChangeExpired(uint256 id);
     error TooManyPending();
+    error NotSlot(address account);
 
     // ---------------------------------------------------------------- storage
 
@@ -87,6 +91,7 @@ contract Config is IConfig {
         uint32 twapWindow;
         uint256 holdPeriod;
         address[] traders;
+        address[] slots; // pre-provisioned, inactive agent slots
         address[] pairTokenA;
         address[] pairTokenB;
         uint24[] pairFee;
@@ -115,6 +120,7 @@ contract Config is IConfig {
     bool public paused;
     mapping(address => bool) public frozen;
     mapping(address => bool) public isTrader;
+    mapping(address => bool) public isSlot;
     mapping(address => uint256) public positionCap;
 
     mapping(bytes32 => address) internal _pools; // pairKey -> pool (zero = not allowed)
@@ -159,6 +165,12 @@ contract Config is IConfig {
         _setHoldPeriod(p.holdPeriod);
         for (uint256 i; i < p.traders.length; ++i) {
             _setTrader(p.traders[i], true);
+        }
+        for (uint256 i; i < p.slots.length; ++i) {
+            address s = p.slots[i];
+            if (s == address(0)) revert ZeroAddress();
+            if (isTrader[s]) revert InvalidValue(TRADER);
+            isSlot[s] = true;
         }
         if (p.pairTokenA.length != p.pairTokenB.length || p.pairTokenA.length != p.pairFee.length) {
             revert InvalidValue(PAIR);
@@ -227,6 +239,16 @@ contract Config is IConfig {
         if (msg.sender != guardian && msg.sender != risk && msg.sender != router) revert NotAuthorized();
         frozen[account] = true;
         emit AgentFrozen(account, msg.sender);
+    }
+
+    /// @notice Activate a pre-provisioned agent slot immediately. Guardian only, one-time per slot.
+    /// @dev Changes nothing but this slot's trader flag: no cap, pair, threshold or role is touched, so B is unchanged.
+    /// @param account The slot's Bloxchain account
+    function activate(address account) external onlyGuardian {
+        if (!isSlot[account]) revert NotSlot(account);
+        isSlot[account] = false;
+        isTrader[account] = true;
+        emit AgentActivated(account, msg.sender);
     }
 
     // ---------------------------------------------------------------- views
