@@ -176,8 +176,13 @@ test('8. attack: transfer to attacker and direct swap to attacker are refused on
   const t = await demo.injectAttack('transferToAttacker');
   assert.equal(t.contained, true, t.detail);
   assert.match(t.detail, /NoPermission|ResourceNotFound|TargetNotWhitelisted/);
+  const blocked = of('AttackBlocked');
+  assert.equal(blocked.length, 1);
+  assert.equal(blocked[0]!.attack, 'transferToAttacker');
+  assert.match(blocked[0]!.reason, /NoPermission|ResourceNotFound|TargetNotWhitelisted/);
   const s = await demo.injectAttack('directSwapToAttacker');
   assert.equal(s.contained, true, s.detail);
+  assert.equal(of('AttackBlocked').length, 2);
   const a = f.cfg.addresses.attacker!;
   assert.equal(await f.chain.balanceOf(f.cfg.tokens.kUSDC.address, a), 0n);
   assert.equal(await f.chain.balanceOf(f.cfg.tokens.kWETH.address, a), 0n);
@@ -191,7 +196,7 @@ test('9. attack: fleet burst hits FleetCap; gamma is auto-frozen; attacker stays
   await feed.poll();
   const rej = of('TradeRejected').filter((e) => e.agent === 'gamma');
   assert.ok(rej.some((e) => e.reason === 'FLEET_CAP' || e.reason === 'POSITION_CAP'), `reasons: ${rej.map((e) => e.reason)}`);
-  assert.ok(of('AgentFrozen').some((e) => e.agent === 'gamma'));
+  assert.ok(of('AgentFrozen').some((e) => e.agent === 'gamma' && e.by === 'router'));
   assert.equal(await f.chain.isFrozen(f.cfg.addresses.accounts.gamma), true);
   const used = of('TradeExecuted').reduce((s, e) => s + parseUnits(e.amountIn, 6), 0n);
   assert.ok(used <= 10_000n * K, `executed notional ${used} must stay within C_fleet`);
@@ -230,4 +235,23 @@ test('10. config events from Config are mapped: pause and queued rule change', a
   // paused: traders stand down
   const { t } = trader('alpha', [buy('100', '0.03')]);
   assert.equal((await t.tick()).status, 'skipped');
+});
+
+test('11. after DeepenPool, a plain buy-only burst hits FleetCap (not the TWAP floor) and gamma freezes', async () => {
+  await f.deepenPool();
+  const demo = new Demo(f.cfg, f.chain, signer, feed);
+  const r = await demo.fleetCapBurst('buyOnly');
+  assert.equal(r.contained, true, r.detail);
+  await feed.poll();
+  await feed.poll();
+  const executed = of('TradeExecuted');
+  const total = executed.reduce((s, e) => s + parseUnits(e.amountIn, 6), 0n);
+  // 10,000 kUSDC cap / 499 per trade = 20 trades. Fewer would mean swaps reverted on the TWAP floor instead.
+  assert.equal(executed.length, 20, `executed ${executed.length}`);
+  assert.ok(total <= 10_000n * K && total > 9_500n * K, `executed notional ${total}`);
+  const rej = of('TradeRejected');
+  assert.ok(rej.some((e) => e.reason === 'FLEET_CAP'));
+  assert.ok(!rej.some((e) => e.reason === 'POSITION_CAP'));
+  assert.ok(of('AgentFrozen').some((e) => e.agent === 'gamma' && e.by === 'router'));
+  assert.equal(await f.chain.balanceOf(f.cfg.tokens.kUSDC.address, f.cfg.addresses.attacker!), 0n);
 });

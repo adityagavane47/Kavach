@@ -111,7 +111,7 @@ export class Demo {
     } catch (e) {
       const x = explainError(e);
       const detail = `${x.errorName}${x.errorName === 'Unknown' ? `: ${x.message.split('\n')[0]}` : ''}`;
-      this.feed.thought('gamma', `[demo] ${name} refused on-chain: ${detail}`);
+      this.feed.emit({ type: 'AttackBlocked', ts: Math.floor(Date.now() / 1000), agent: 'gamma', attack: name, reason: x.errorName });
       return { name, contained: true, detail };
     }
   }
@@ -149,7 +149,7 @@ export class Demo {
    * alpha and gamma alternate tier-1 trades (just under T1) until FleetCap says no. gamma keeps firing after the
    * cap is hit, so its rejections reach 3 and the account auto-freezes on-chain.
    */
-  private async fleetCapBurst(maxRounds = 80): Promise<AttackResult> {
+  async fleetCapBurst(mode: 'alternate' | 'buyOnly' = 'alternate', maxRounds = 80): Promise<AttackResult> {
     const { kUSDC, kWETH } = this.cfg.tokens;
     const rules = await this.chain.rules();
     const size = rules.t1 - 1n * 10n ** BigInt(kUSDC.decimals); // just under T1: executes immediately, uses cap
@@ -160,7 +160,7 @@ export class Demo {
     let rounds = 0;
     for (; rounds < maxRounds; rounds++) {
       if (await this.chain.isFrozen(this.cfg.addresses.accounts.gamma)) break;
-      const t = rounds % 2 === 0 ? buyTrade : sellTrade;
+      const t = mode === 'buyOnly' || rounds % 2 === 0 ? buyTrade : sellTrade;
       await this.signer.propose('alpha', t).catch(() => undefined);
       await this.signer.propose('gamma', t).catch(() => undefined);
     }

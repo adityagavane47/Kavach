@@ -145,9 +145,11 @@ export class EventFeed {
     return agentOfAccount(this.cfg, a) ?? 'alpha';
   }
   private by(a: Address): 'risk' | 'guardian' {
-    // Config.AgentFrozen.by can also be the router itself (on-chain auto-freeze after 3 rejections): the shared
-    // type has no "router" value, so it is reported as 'risk' (the automatic, rules-based freezer).
     return a.toLowerCase() === this.cfg.addresses.guardian.toLowerCase() ? 'guardian' : 'risk';
+  }
+  /** AgentFrozen.by: the router itself means the on-chain auto-freeze after 3 rejections. */
+  private freezer(a: Address): 'risk' | 'guardian' | 'router' {
+    return a.toLowerCase() === this.cfg.addresses.router.toLowerCase() ? 'router' : this.by(a);
   }
 
   private async map(r: DecodedLog): Promise<KavachEvent | undefined> {
@@ -195,7 +197,7 @@ export class EventFeed {
       case 'TradeRejected':
         return { ...base, type: 'TradeRejected', agent: this.who(a.account), account: a.account, reason: b32(a.reason) };
       case 'AgentFrozen':
-        return { ...base, type: 'AgentFrozen', agent: this.who(a.account), account: a.account, by: this.by(a.by) };
+        return { ...base, type: 'AgentFrozen', agent: this.who(a.account), account: a.account, by: this.freezer(a.by) };
       case 'AgentActivated': {
         const agent = this.who(a.account);
         return { ...base, type: 'AgentSpawned', agent, account: a.account, ens: `${agent}.${this.cfg.ensRoot}` };

@@ -36,6 +36,8 @@ export interface Fork {
   as<T>(who: Address, fn: (w: ReturnType<typeof createWalletClient>) => Promise<T>): Promise<T>;
   mint(token: Address, to: Address, amount: bigint): Promise<void>;
   advance(seconds: number): Promise<void>;
+  /** Run contracts/script/DeepenPool.s.sol on the fork as the token owner (impersonated). */
+  deepenPool(): Promise<void>;
   stop(): void;
 }
 
@@ -116,6 +118,22 @@ export async function startFork(extraEnv: Record<string, string> = {}): Promise<
     async advance(seconds) {
       await rpcCall(rpc!, 'evm_increaseTime', [seconds]);
       await rpcCall(rpc!, 'evm_mine');
+    },
+    async deepenPool() {
+      const owner = (await client.readContract({ address: cfg.tokens.kUSDC.address, abi: ERC20, functionName: 'owner' })) as Address;
+      await rpcCall(rpc!, 'anvil_impersonateAccount', [owner]);
+      await rpcCall(rpc!, 'anvil_setBalance', [owner, '0x56BC75E2D63100000']);
+      try {
+        execFileSync('forge', ['script', 'script/DeepenPool.s.sol', '--rpc-url', rpc!, '--unlocked', '--sender', owner, '--broadcast'], {
+          cwd: CONTRACTS,
+          env: { ...process.env, KAVACH_DEPLOYMENTS_DIR: 'deployments/local' },
+          stdio: 'pipe',
+        });
+      } finally {
+        await rpcCall(rpc!, 'anvil_stopImpersonatingAccount', [owner]);
+        // the fork shares chain id 11155111: drop forge's records so they are not mistaken for Sepolia's
+        for (const d of ['broadcast/DeepenPool.s.sol', 'cache/DeepenPool.s.sol']) execFileSync('rm', ['-rf', join(CONTRACTS, d)]);
+      }
     },
     stop: () => void proc?.kill('SIGTERM'),
   };
