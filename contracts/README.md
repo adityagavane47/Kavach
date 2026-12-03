@@ -34,7 +34,7 @@ trader Bloxchain account ──propose()──▶ KavachRouter ──exactInputS
 
 The guardian can activate it instantly with `Config.activate(delta)`. Activation only flips that slot to an active trader. It raises no cap, adds no pair or target, and changes no Config value. The fleet cap is shared, so **B is unchanged** (`test_slot_activationLeavesBoundUnchanged`, `test_deltaSlot_inactiveThenActivated`).
 
-Activation needs no time-lock because the slot was approved in the deploy-time configuration. Adding any *other* trader still goes through the 24h queue. The slot starts unfunded: it can trade only after the owner allocates tokens to it and it approves the router for exactly that amount.
+Activation needs no time-lock because the slot was approved in the deploy-time configuration. Adding any *other* trader still goes through the 24h queue. The slot is fully configured at setup (its Bloxchain signer and relayer roles, router approvals = position caps) but holds no tokens. Spawning delta is `Config.activate(delta)` plus its ENS subname; no Bloxchain change is needed. It trades only once the owner allocates tokens to it.
 
 ## Uniswap integration (exact lines)
 
@@ -104,13 +104,27 @@ $S configure && $S demo
 
 # Sepolia (addresses only in env; owner/guardian keys come from the Foundry keystores, passwords prompted)
 export SEPOLIA_RPC=... GUARDIAN_ADDRESS=... RECOVERY_ADDRESS=... RISK_ADDRESS=... RELAYER_ADDRESS=... \
-       ALPHA_SIGNER=... GAMMA_SIGNER=...          # optional DELTA_SIGNER (else added at spawn by re-running configure)
+       ALPHA_SIGNER=... GAMMA_SIGNER=... DELTA_SIGNER=...
 $S accounts  --network sepolia --dry-run        # read-only: predicted addresses + gas price
 $S accounts  --network sepolia                  # prints gas price, asks "yes", 4 clones
 forge script script/DeployCore.s.sol --rpc-url sepolia --account owner --sender <owner> --broadcast --verify
 $S configure --network sepolia --dry-run
 $S configure --network sepolia                  # owner signs, guardian submits; asks "yes"
+
+# starting balances (owner mints the test tokens; delta gets 0)
+acct() { node -p "require('./deployments/11155111-accounts.json').$1"; }
+KUSDC=$(node -p "require('./deployments/11155111-tokens-pool.json').kUSDC")
+KWETH=$(node -p "require('./deployments/11155111-tokens-pool.json').kWETH")
+cast send $KUSDC 'mint(address,uint256)' $(acct treasury) 50000000000 --rpc-url sepolia --account owner          # 50,000 kUSDC
+cast send $KWETH 'mint(address,uint256)' $(acct treasury) 15000000000000000000 --rpc-url sepolia --account owner  # 15 kWETH
+cast send $KUSDC 'mint(address,uint256)' $(acct alpha) 6000000000 --rpc-url sepolia --account owner              # 6,000 kUSDC
+cast send $KUSDC 'mint(address,uint256)' $(acct gamma) 6000000000 --rpc-url sepolia --account owner              # 6,000 kUSDC
+
+# gas: 0.05 Sepolia ETH each to the guardian (submits config meta-txs), relayer (submits proposes) and risk
+for who in guardian relayer risk; do cast send $(acct $who) --value 0.05ether --rpc-url sepolia --account owner; done
 ```
+
+alpha and gamma together hold 12,000 kUSDC, above the 10,000 kUSDC fleet cap, so demo step 4 (both firing at once are stopped by FleetCap) can actually hit the cap. Each balance stays under the 20,000 kUSDC position cap.
 
 ## Known limitations
 

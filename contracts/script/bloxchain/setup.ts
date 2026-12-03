@@ -26,7 +26,8 @@
  *   --network sepolia  Real Sepolia at SEPOLIA_RPC. Owner and guardian come from the Foundry keystores
  *                      (~/.foundry/keystores/owner, guardian); passwords are prompted and never stored or printed.
  *                      Addresses (no keys) from env: RECOVERY_ADDRESS, RISK_ADDRESS, RELAYER_ADDRESS,
- *                      ALPHA_SIGNER, GAMMA_SIGNER, optional DELTA_SIGNER (else the slot gets its signer at spawn).
+ *                      ALPHA_SIGNER, GAMMA_SIGNER, DELTA_SIGNER (delta is fully configured at setup; spawn is
+ *                      Config.activate(delta) + ENS only).
  *   --dry-run          Read chain state and print the plan; send nothing (no keys needed on sepolia).
  */
 import { createInterface } from 'node:readline';
@@ -217,7 +218,7 @@ interface Roles {
   recovery: Address;
   risk: Address;
   relayer: Address;
-  signers: Record<TraderName, Address | null>;
+  signers: Record<TraderName, Address>;
   attacker: Address | null; // local demo only
 }
 
@@ -295,7 +296,7 @@ async function makeCtx(): Promise<Ctx> {
     signers: {
       alpha: requireAddress('ALPHA_SIGNER'),
       gamma: requireAddress('GAMMA_SIGNER'),
-      delta: process.env.DELTA_SIGNER ? requireAddress('DELTA_SIGNER') : null,
+      delta: requireAddress('DELTA_SIGNER'),
     },
     attacker: null,
   };
@@ -449,7 +450,7 @@ interface AccountsFile {
   owner: Address;
   recovery: Address;
   relayer: Address;
-  signers: Record<TraderName, Address | null>;
+  signers: Record<TraderName, Address>;
   bloxchain: { factory: Address; implementation: Address; timeLockPeriodSec: number; indexes: Record<AccountName, number> };
 }
 
@@ -580,7 +581,7 @@ function loadDeployments(): { accounts: AccountsFile; core: Core; kUSDC: Address
 
 interface Want {
   functions: { sig: string; selector: Hex; op: string; targets: Address[] }[];
-  roles: { name: string; wallet: Address | null }[];
+  roles: { name: string; wallet: Address }[];
   grants: { role: Hex; roleLabel: string; selector: Hex; action: TxAction; handler: Hex }[];
 }
 
@@ -690,9 +691,7 @@ async function stepConfigure(ctx: Ctx): Promise<void> {
         log(`  + create role ${r.name} (max 1 wallet)`);
       }
       const wallets = exists ? await gc.getAuthorizedWallets(h, readAs) : [];
-      if (r.wallet === null) {
-        log(`  · ${r.name}: no wallet yet (pre-provisioned slot: signer added at spawn)`);
-      } else if (wallets.some((w) => !same(w, r.wallet!))) {
+      if (wallets.some((w) => !same(w, r.wallet))) {
         throw new Error(`${name}: role ${r.name} holds ${wallets.join(', ')}, expected ${r.wallet}`);
       } else if (wallets.length === 0) {
         job.role.push({
