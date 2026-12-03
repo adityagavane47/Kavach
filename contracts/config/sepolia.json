@@ -1,0 +1,24 @@
+{
+  "_source": "Uniswap v3 Ethereum deployments: https://developers.uniswap.org/docs/protocols/v3/deployments/v3-ethereum-deployments (checked 2026-12-03, code present on chain)",
+  "chainId": 11155111,
+  "uniswap": {
+    "factory": "0x0227628f3F023bb0B980b67D528571c95c6DaC1c",
+    "positionManager": "0x1238536071E1c677A632429e3655c799b22cDA52",
+    "swapRouter02": "0x3bFA4769FB09eefC5a80d6E87c3B9C650f7Ae48E",
+    "quoterV2": "0xEd1f6473345F45b75F8179591dd5bA1888cf2FB3"
+  },
+  "_bloxchainSource": "PracticalParticle/Bloxchain-Protocol official-deployed-addresses.json, catalog createx-v1.1.0",
+  "bloxchain": {
+    "basicFactory": "0xd0B7fb73518a6F02A06213c909EcB9F410C48Da8",
+    "basicAccount": "0xcD82b509a099B69e612eBC8c20bBe9f900b17402",
+    "engineBlox": "0x3500b5A7B73d691b32Cec7BB7346DC16E78808a3",
+    "cloneBloxGasLimit": 100000000
+  },
+  "pool": {
+    "fee": 3000,
+    "kUsdcPerKWeth": 3000,
+    "seedKWeth": 300,
+    "seedKUsdc": 900000,
+    "observationCardinalityNext": 100
+  }
+}
