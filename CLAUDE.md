@@ -27,7 +27,7 @@ B(T) = C_fleet * ceil(T / W) * (s_max + f_pool)
 - Defaults (testnet, set in Config): C_fleet = 10,000 kUSDC per W = 24h, s_max = 1%, f_pool = 0.3%, T = 24h → B = 130 kUSDC
 
 Assumptions B depends on (never break these):
-1. Guardian is honest and can pause within T.
+1. Owner and guardian are not compromised together; the guardian can pause within T.
 2. Rule changes happen ONLY through the time-locked path — never via meta-transaction / broadcaster.
 3. No agent path can reach `delegatecall` or an upgrade.
 4. TWAP cannot move more than s_max within one observation window.
@@ -80,11 +80,13 @@ function approve(uint256 opId) external;   // risk for tier 2, guardian for tier
 function cancel(uint256 opId) external;    // guardian
 function freeze(address account) external; // guardian or risk
 function pause() external;                 // guardian
+function recall(address account, address token) external; // guardian; sends ONLY to Config.treasury
 event TradeExecuted(uint256 opId, address account, uint256 amountIn, uint256 amountOut);
 event TradeHeld(uint256 opId, address account, uint8 tier, uint256 deadline);
 event TradeRejected(address account, bytes32 reason);
 event AgentFrozen(address account);
 event BoundUpdated(uint256 bound);
+event FundsRecalled(address account, address token, uint256 amount, address treasury);
 ```
 Rules:
 1. Recipient is ALWAYS `msg.sender`. There is no recipient parameter.
@@ -97,7 +99,7 @@ Rules:
 
 **FleetCap** — one cap per window shared by all trader accounts; only KavachRouter can call `consume`; reverts if used + amount > cap; state updated in the same tx.
 
-**Config** — caps, T1/T2, allowlists, s_max, position caps. Owned by the treasury governed account. Changes only via time-lock; guardian can cancel queued changes. Pause = instant (guardian). Unpause/unfreeze = time-locked.
+**Config** — caps, T1/T2, allowlists, s_max, position caps. Owned by the treasury governed account. Changes only via Config's OWN time-lock (queue → 24h → execute), independent of Bloxchain's; guardian can cancel queued changes. Pause = instant (guardian). Unpause/unfreeze = time-locked.
 
 **Test tokens** — `kUSDC` (6 decimals) and `kWETH` (18 decimals), owner-mintable ERC-20s. One Uniswap v3 pool; raise observation cardinality so `observe()` returns a TWAP.
 
@@ -158,10 +160,14 @@ cd agents && DEMO_MODE=1 npm run dev
 ## Wallet roles (addresses live in shared/addresses.json)
 
 - Owner — deploys, owns kavach.eth, requests rule changes (MetaMask + Foundry keystore `owner`)
-- Guardian — approves tier-3 trades, pauses, cancels queued changes (MetaMask)
+- Guardian — approves tier-3 trades, pauses, cancels queued changes, recalls funds (MetaMask + Foundry keystore `guardian`).
+  Also the Bloxchain BROADCASTER of every governed account. Two-person rule: owner signs, guardian submits any
+  Bloxchain config change. Never in agents/.env.
 - Recovery — Bloxchain recovery role (MetaMask)
 - Attacker — demo receive-only address; its balance must always stay 0
-- alpha, gamma, risk, broadcaster — agent signers (agents/.env)
+- alpha, gamma, risk, relayer — agent signers (agents/.env; relayer key is `RELAYER_PK`)
+- Relayer — custom Bloxchain RELAYER role whose only permission is submitting signed `KavachRouter.propose`
+  meta-txs. No agent role ever gets a native-ETH transfer permission.
 
 ## Verify before relying on (hour-1 checks)
 
