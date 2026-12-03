@@ -11,7 +11,7 @@ export type KavachEvent =
   | (Base & { type: 'TradeCancelled'; opId: string; by: 'guardian' })
   | (Base & { type: 'TradeExpired'; opId: string })
   | (Base & { type: 'TradeRejected'; agent: AgentName; account: Hex; reason: string })
-  | (Base & { type: 'AgentFrozen'; agent: AgentName; account: Hex; by: 'risk' | 'guardian' })
+  | (Base & { type: 'AgentFrozen'; agent: AgentName; account: Hex; by: 'risk' | 'guardian' | 'router' })
   | (Base & { type: 'FundsRecalled'; agent: AgentName; account: Hex; token: string; amount: string })
   | (Base & { type: 'AgentFired'; agent: AgentName; ens: string })
   | (Base & { type: 'AgentSpawned'; agent: AgentName; account: Hex; ens: string })
@@ -20,6 +20,7 @@ export type KavachEvent =
   | (Base & { type: 'RuleChangeExecuted'; key: string; newValue: string })
   | (Base & { type: 'FleetPaused' })
   | (Base & { type: 'BoundUpdated'; bound: string; token: 'kUSDC'; windowHours: number })
+  | (Base & { type: 'AttackBlocked'; agent: AgentName; attack: string; reason: string })
   | (Base & { type: 'AgentThought'; agent: AgentName; text: string });
 
 export interface AgentInfo {
