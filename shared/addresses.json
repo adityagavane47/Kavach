@@ -33,5 +33,16 @@
   },
   "roles": {
     "owner": "0x27421ab996d5d3c4352522499159cc7ed680df71"
+  },
+  "ens": {
+    "name": "kavach.eth",
+    "ethRegistrar": "0xf633e7fc17e2bbe0d0965d18ec1821dcb754a3d3",
+    "ethRegistry": "0xd4ebcbbdf463c9c45784603db0ddd499bc44a8b4",
+    "resolver": "0xdc4a563d00f5c3012b699794eb9e13a561be386f",
+    "resolverKind": "PublicResolverV2 (temporary; switch to PermissionedResolver)",
+    "paymentToken": "0x240b0316df57887dbbe58b586508b19e633a14aa",
+    "registerTx": "0x8422d3f3e11db9033c7ddef2283dc8351ba5c86c78c114935eb4a5b98a6a6d46",
+    "registerBlock": 12264617,
+    "durationSeconds": 31536000
   }
 }
