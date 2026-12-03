@@ -1,0 +1,4 @@
+# registration commit secret + local state (never commit)
+.secrets/
+*.secret
+node_modules/
