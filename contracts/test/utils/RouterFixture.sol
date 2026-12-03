@@ -47,13 +47,14 @@ abstract contract RouterFixture is Fixture {
         _fund(gamma);
     }
 
-    /// @dev Funds a trader account and approves the router for exactly its allocation.
+    /// @dev Funds a trader account and, as the Bloxchain setup does, gives the router a standing allowance per
+    ///      token equal to that token's position cap.
     function _fund(address account) internal {
         usdc.mint(account, ALLOC_USDC);
         weth.mint(account, ALLOC_WETH);
         vm.startPrank(account);
-        usdc.approve(address(kr), ALLOC_USDC);
-        weth.approve(address(kr), ALLOC_WETH);
+        usdc.approve(address(kr), config.positionCap(address(usdc)));
+        weth.approve(address(kr), config.positionCap(address(weth)));
         vm.stopPrank();
     }
 

@@ -53,6 +53,12 @@ The oracle and tick math come from Uniswap's official `0.8` branches of `v3-core
 3. `script/DeployCore.s.sol`: predicts the CREATE2 router address, deploys `Config(router = predicted)`, deploys `FleetCap`, CREATE2-deploys the router through `0x4e59b448…956C`, then calls `initialize`.
 4. `node script/export-shared.mjs`: writes `shared/addresses.json` and `shared/abis/`.
 
+## Known limitations
+
+- **Standing allowance.** Each trader account gives KavachRouter a standing ERC-20 allowance per token equal to that token's position cap, so `recall` can return swap proceeds as well as the original allocation. A bug in KavachRouter could therefore pull up to the position cap of each token from each trader account. The router has no other way to move these funds: swaps pay only the account itself (balance-delta checked), and `recall` pays only `Config.treasury`, guardian only. Changing the router address in Config does not move these allowances; a new router needs fresh approvals through Bloxchain (owner signs, guardian submits).
+- **Thin test pool.** A 30-min TWAP on a test pool is cheaper to move than on mainnet (assumption 4).
+- **Unaudited** hackathon code; B assumes these contracts are correct.
+
 ## Commands
 
 ```bash

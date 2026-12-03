@@ -9,6 +9,12 @@ import {IFleetCap} from "../src/interfaces/IFleetCap.sol";
 import {ISwapRouter02Min} from "../src/interfaces/external/ISwapRouter02Min.sol";
 import {KavachChecks as K} from "../src/lib/KavachChecks.sol";
 
+interface TestTokenLike {
+    function mint(address to, uint256 amount) external;
+    function balanceOf(address) external view returns (uint256);
+    function allowance(address, address) external view returns (uint256);
+}
+
 contract KavachRouterTest is RouterFixture {
     // ------------------------------------------------------------ wiring / CREATE2
 
@@ -322,12 +328,62 @@ contract KavachRouterTest is RouterFixture {
         kr.recall(gamma, address(usdc));
     }
 
-    function test_recall_limitedByAllowance() public {
-        usdc.mint(gamma, 5_000e6); // not allocated to the router
-        _buyWeth(gamma, 100e6); // uses 100 of the allowance
-        vm.prank(guardian);
+    /// Standing allowance (= position cap, 20,000 kUSDC) exceeds the balance: recall moves the balance, no more.
+    function test_recall_neverExceedsBalance() public {
+        _buyWeth(gamma, 100e6);
+        uint256 usdcBal = usdc.balanceOf(gamma);
+        uint256 wethBal = weth.balanceOf(gamma); // 2 kWETH + proceeds: recallable because allowance = cap
+        assertGt(usdc.allowance(gamma, address(kr)), usdcBal);
+        vm.startPrank(guardian);
         kr.recall(gamma, address(usdc));
-        assertEq(usdc.balanceOf(treasury), ALLOC_USDC - 100e6);
+        kr.recall(gamma, address(weth));
+        vm.stopPrank();
+        assertEq(usdc.balanceOf(treasury), usdcBal);
+        assertEq(weth.balanceOf(treasury), wethBal);
+        assertEq(usdc.balanceOf(gamma) + weth.balanceOf(gamma), 0);
+    }
+
+    /// Recall follows Config.treasury only; a treasury change needs the 24h time-lock first.
+    function test_recall_followsConfigTreasuryOnly() public {
+        address newTreasury = makeAddr("newTreasury");
+        vm.prank(owner);
+        uint256 id = config.queueChange(bytes32("TREASURY"), abi.encode(newTreasury));
+        vm.prank(guardian);
+        kr.recall(alpha, address(usdc)); // still the old treasury while the change is queued
+        assertEq(usdc.balanceOf(treasury), ALLOC_USDC);
+        assertEq(usdc.balanceOf(newTreasury), 0);
+
+        vm.warp(block.timestamp + 24 hours);
+        config.executeChange(id);
+        pool.setTick(pool.tick());
+        vm.prank(guardian);
+        kr.recall(alpha, address(weth));
+        assertEq(weth.balanceOf(newTreasury), ALLOC_WETH);
+    }
+
+    /// For any caller and any balance: only the guardian can recall, everything goes to Config.treasury,
+    /// exactly min(balance, allowance) moves, and no other address gains anything.
+    function testFuzz_recall_onlyGuardianOnlyTreasury(address caller, uint96 extra, bool useWeth) public {
+        vm.assume(caller != guardian && caller != alpha && caller != treasury);
+        TestTokenLike token = TestTokenLike(useWeth ? address(weth) : address(usdc));
+        token.mint(alpha, extra);
+        uint256 bal = token.balanceOf(alpha);
+        uint256 allowed = token.allowance(alpha, address(kr));
+        uint256 callerBefore = token.balanceOf(caller);
+
+        vm.prank(caller);
+        vm.expectRevert(KavachRouter.NotGuardian.selector);
+        kr.recall(alpha, address(token));
+
+        vm.prank(guardian);
+        kr.recall(alpha, address(token));
+        uint256 moved = bal < allowed ? bal : allowed;
+        assertEq(token.balanceOf(treasury), moved);
+        assertEq(token.balanceOf(alpha), bal - moved);
+        assertEq(token.balanceOf(caller), callerBefore);
+        assertEq(token.balanceOf(guardian), 0);
+        assertEq(token.balanceOf(attacker), 0);
+        assertEq(token.balanceOf(address(kr)), 0);
     }
 
     function test_recall_notGuardian() public {

@@ -72,22 +72,40 @@ trader governed account (Bloxchain) → KavachRouter → Uniswap v3 pool (kUSDC/
 - Only outbound transfer allowed from a trader account: to the treasury account, by guardian/owner role (recall on fire).
 - Rule changes use the delayed request → wait T → execute path only.
 
-**KavachRouter**
+**KavachRouter** (deployed via CREATE2, fixed salt; wired once by the deployer with `initialize`)
 ```solidity
 struct Trade { address tokenIn; address tokenOut; uint24 fee; uint256 amountIn; uint256 minOut; }
-function propose(Trade calldata t) external returns (uint256 opId); // caller = trader account
-function approve(uint256 opId) external;   // risk for tier 2, guardian for tier 3
+function propose(Trade calldata t) external returns (uint256 opId); // caller = trader account; 0 = rejected
+function approve(uint256 opId) external;   // risk or guardian for tier 2, guardian only for tier 3
 function cancel(uint256 opId) external;    // guardian
-function freeze(address account) external; // guardian or risk
-function pause() external;                 // guardian
+function expire(uint256 opId) external;    // anyone, after the hold deadline
+function freeze(address account) external; // guardian or risk (forwards to Config)
+function pause() external;                 // guardian (forwards to Config)
 function recall(address account, address token) external; // guardian; sends ONLY to Config.treasury
-event TradeExecuted(uint256 opId, address account, uint256 amountIn, uint256 amountOut);
-event TradeHeld(uint256 opId, address account, uint8 tier, uint256 deadline);
-event TradeRejected(address account, bytes32 reason);
-event AgentFrozen(address account);
-event BoundUpdated(uint256 bound);
-event FundsRecalled(address account, address token, uint256 amount, address treasury);
+function getOp(uint256 opId) external view returns (Op memory); // account, tokens, fee, tier, status, deadline, amounts
+function rejectionCount(address account) external view returns (uint256);
+event TradeExecuted(uint256 indexed opId, address indexed account, uint256 amountIn, uint256 amountOut);
+event TradeHeld(uint256 indexed opId, address indexed account, uint8 tier, uint256 deadline);
+event TradeRejected(address indexed account, bytes32 reason);
+event TradeApproved(uint256 indexed opId, address by);
+event TradeCancelled(uint256 indexed opId, address by);
+event TradeExpired(uint256 indexed opId);
+event FundsRecalled(address indexed account, address indexed token, uint256 amount, address treasury);
 ```
+**Config events** (Config emits these, not the router: listeners must watch BOTH contracts):
+```solidity
+event AgentFrozen(address indexed account, address by);   // by = guardian, risk, or router (on-chain auto-freeze)
+event AgentUnfrozen(address indexed account);
+event AgentActivated(address indexed account, address by); // pre-provisioned agent slot activated (guardian)
+event FleetPaused(address by);
+event FleetUnpaused();
+event BoundUpdated(uint256 bound);
+event RuleChangeQueued(uint256 indexed id, bytes32 indexed key, bytes oldData, bytes newData, uint256 eta);
+event RuleChangeCancelled(uint256 indexed id, bytes32 indexed key, address by);
+event RuleChangeExecuted(uint256 indexed id, bytes32 indexed key, bytes newData);
+```
+`TradeHeld` carries no tokens/reason: agents fill those from `getOp(opId)`. Rejections do not revert; 3 counted
+rejections within 10 minutes freeze the account on-chain (`AgentFrozen` with by = router).
 Rules:
 1. Recipient is ALWAYS `msg.sender`. There is no recipient parameter.
 2. Effective minOut = max(agent minOut, TWAP quote × (1 − s_max)). Agents cannot weaken it.
