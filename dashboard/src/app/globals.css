@@ -1,0 +1,52 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+html {
+  background: #E8EDF1;
+  color: #10222F;
+  scroll-behavior: smooth;
+  overflow-x: clip;
+}
+body {
+  font-size: 17px;
+  line-height: 1.55;
+  font-weight: 400;
+  overflow-x: clip;
+}
+p { max-width: 70ch; }
+h1, h2, h3 { font-weight: 600; }
+
+:focus-visible {
+  outline: 2px solid #A8772A;
+  outline-offset: 2px;
+  animation: ring-in 0.18s ease-out;
+}
+@keyframes ring-in {
+  from { outline-color: transparent; outline-offset: 6px; }
+}
+
+/* Archivo Expanded 800 with tabular numerals: the bound number and page title */
+.font-expanded {
+  font-weight: 800;
+  font-stretch: 125%;
+  font-variation-settings: 'wdth' 125;
+  font-variant-numeric: tabular-nums;
+}
+.tnum { font-variant-numeric: tabular-nums; }
+
+/* Landing to /fleet: the bound number morphs (View Transitions API). Spring-like easing. */
+::view-transition-group(bound-number) {
+  animation-duration: 0.7s;
+  animation-timing-function: linear(0, 0.2 8%, 0.55 20%, 0.82 35%, 0.96 50%, 1.015 62%, 1.02 70%, 1.005 85%, 1);
+}
+::view-transition-old(root),
+::view-transition-new(root) { animation-duration: 0.25s; }
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation: none !important;
+    transition: none !important;
+    scroll-behavior: auto !important;
+  }
+}
