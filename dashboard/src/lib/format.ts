@@ -40,6 +40,7 @@ export function toneOf(e: KavachEvent): Tone {
     case 'RuleChangeQueued':
       return 'ink';
     case 'TradeRejected':
+    case 'AttackBlocked':
     case 'TradeCancelled':
     case 'TradeExpired':
     case 'RuleChangeCancelled':
@@ -82,7 +83,7 @@ export function describe(e: KavachEvent): { title: string; detail: string } {
     case 'BoundUpdated':
       return { title: 'Bound updated', detail: `${e.bound} ${e.token} per ${e.windowHours} hours` };
     case 'AttackBlocked':
-      return { title: `${e.agent} attack blocked`, detail: `${e.attack}: ${e.reason}` };
+      return { title: `${e.agent} blocked by Bloxchain RBAC`, detail: `${e.attack} → ${e.reason}` };
     case 'AgentThought':
       return { title: `${e.agent} thinks`, detail: e.text };
   }

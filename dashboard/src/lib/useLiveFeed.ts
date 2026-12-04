@@ -1,16 +1,36 @@
 'use client';
 
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import type { Address, Hex } from 'viem';
 import type { AgentInfo, AgentName, KavachEvent } from '@shared/events';
 import {
   CONFIG, CORE_DEPLOY_BLOCK, FLEET_CAP_ADDR, LOG_CHUNK, ROUTER, accountOf, bytes32Text, configAbi, decodeRule, fleetCapAbi,
-  fmtQuote, fmtToken, getEventsRange, getOp, logsClient, nameOf, publicClient, routerAbi, shortAddr, symbolOf,
-  type Op,
+  fmtQuote, fmtToken, getEventsRange, getOp, isBeyondHeadError, logsClient, nameOf, publicClient, routerAbi, shortAddr, symbolOf,
+  type KnownName, type Op,
 } from './chain';
+import { loadEvidenceEvents } from './evidence';
+import {
+  ensAppUrl, ensName, erc8004TokenUrl, readEnsFleetCached, verifyEnsRecords,
+  type OnChainConfigSnapshot,
+} from './ens';
 
 /** A held tier-3 trade straight from KavachRouter.getOp, in the shape the queue UI already uses. */
 export type LiveHeld = Extract<KavachEvent, { type: 'TradeHeld' }> & { op: Op };
+
+export type FleetAgent = AgentInfo & {
+  live?: boolean;
+  ensRole?: string | null;
+  ensModel?: string | null;
+  ensStatus?: string | null;
+  ensUrl?: string;
+  onChainFrozen?: boolean;
+  verifyReason?: string;
+  erc8004Id?: string;
+  erc8004Url?: string;
+  erc8004Registered?: boolean;
+  endpointWeb?: string | null;
+  agentContext?: string | null;
+};
 
 export interface LiveBound {
   status: 'loading' | 'ok' | 'error';
@@ -36,11 +56,16 @@ interface Entry { ev: KavachEvent; bn: bigint; li: number }
 const rd = <T,>(address: Address, abi: any, functionName: string, args: unknown[] = []) =>
   publicClient.readContract({ address, abi, functionName, args }) as Promise<T>;
 
-const traderNames = ['alpha', 'gamma', 'delta'] as const;
+const toAgentRole = (r: string | null): AgentInfo['role'] =>
+  r === 'risk' || r === 'co-signer' ? 'co-signer' : r === 'advisor' ? 'advisor' : 'trader';
+
+const toAgentStatus = (s: string | null, onChainFrozen: boolean): AgentInfo['status'] =>
+  s === 'active' || s === 'frozen' || s === 'fired' ? s : onChainFrozen ? 'frozen' : 'fired';
 
 export function useLiveFeed() {
-  const [events, setEvents] = useState<KavachEvent[]>([]);
-  const [agents, setAgents] = useState<AgentInfo[]>([]);
+  const [liveEvents, setLiveEvents] = useState<KavachEvent[]>([]);
+  const [evidenceEvents, setEvidenceEvents] = useState<KavachEvent[]>([]);
+  const [agents, setAgents] = useState<FleetAgent[]>([]);
   const [queue, setQueue] = useState<LiveHeld[]>([]);
   const [pendingRule, setPendingRule] = useState<Extract<KavachEvent, { type: 'RuleChangeQueued' }>>();
   const [bound, setBound] = useState<LiveBound>({ status: 'loading' });
@@ -124,7 +149,7 @@ export function useLiveFeed() {
         }
         case 'AgentActivated': {
           const agent = agentOf(a.account);
-          return { ...base, type: 'AgentSpawned', agent, account: a.account, ens: `${agent}.kavach.eth` };
+          return { ...base, type: 'AgentSpawned', agent, account: a.account, ens: ensName(agent) };
         }
         case 'FleetPaused':
           return { ...base, type: 'FleetPaused' };
@@ -148,9 +173,15 @@ export function useLiveFeed() {
       }
     }
 
+    loadEvidenceEvents().then((ev) => {
+      if (!stopped && ev.length) setEvidenceEvents(ev);
+    });
+
     async function pollEvents() {
-      const latest = await logsClient.getBlockNumber();
+      const head = await logsClient.getBlockNumber();
+      const latest = head > 2n ? head - 2n : 0n;
       let from = cursor.current == null ? CORE_DEPLOY_BLOCK : cursor.current + 1n;
+      if (from > latest) return;
       // Backfill from the core deployment block in 2,000-block chunks, committing after each so a failure
       // later in the range keeps what was already loaded and resumes from the failed chunk.
       while (from <= latest && !stopped) {
@@ -171,7 +202,7 @@ export function useLiveFeed() {
           entries.current = [...entries.current, ...added]
             .sort((x, y) => Number(x.bn - y.bn) || x.li - y.li)
             .slice(-500);
-          if (!stopped) setEvents(entries.current.map((e) => e.ev).reverse());
+          if (!stopped) setLiveEvents(entries.current.map((e) => e.ev).reverse());
         }
         from = to + 1n;
       }
@@ -179,33 +210,76 @@ export function useLiveFeed() {
 
     async function readState() {
       const block = await publicClient.getBlockNumber();
-      const [bnd, paused, cFleet, used, window, holdPeriod, pending, nextOp] = await Promise.all([
+      const [
+        bnd, paused, cFleet, t1, t2, sMaxBps, twapWindow, holdPeriod, window, delay, used, pending, nextOp,
+        deltaActive, ensSnap,
+      ] = await Promise.all([
         rd<readonly [bigint, boolean]>(CONFIG, configAbi, 'bound'),
         rd<boolean>(CONFIG, configAbi, 'paused'),
         rd<bigint>(CONFIG, configAbi, 'cFleet'),
-        rd<bigint>(FLEET_CAP_ADDR, fleetCapAbi, 'used'),
-        rd<bigint>(CONFIG, configAbi, 'FLEET_WINDOW'),
+        rd<bigint>(CONFIG, configAbi, 't1'),
+        rd<bigint>(CONFIG, configAbi, 't2'),
+        rd<bigint>(CONFIG, configAbi, 'sMaxBps'),
+        rd<bigint | number>(CONFIG, configAbi, 'twapWindow'),
         rd<bigint>(CONFIG, configAbi, 'holdPeriod'),
+        rd<bigint>(CONFIG, configAbi, 'FLEET_WINDOW'),
+        rd<bigint>(CONFIG, configAbi, 'DELAY'),
+        rd<bigint>(FLEET_CAP_ADDR, fleetCapAbi, 'used'),
         rd<readonly bigint[]>(CONFIG, configAbi, 'pendingChanges'),
         rd<bigint>(ROUTER, routerAbi, 'nextOpId'),
+        rd<boolean>(CONFIG, configAbi, 'isTrader', [accountOf('delta')]),
+        readEnsFleetCached().catch((err) => {
+          console.error('[kavach] ENS read failed', err);
+          return null;
+        }),
       ]);
       windowHours.current = Number(window) / 3600;
 
-      // agents: statuses from Config.frozen, delta only once its slot is activated
-      const names = [...traderNames, 'risk'] as const;
-      const frozen = await Promise.all(names.map((n) => rd<boolean>(CONFIG, configAbi, 'frozen', [accountOf(n)])));
-      const deltaActive = await rd<boolean>(CONFIG, configAbi, 'isTrader', [accountOf('delta')]);
-      const list: AgentInfo[] = [];
-      names.forEach((n, i) => {
-        if (n === 'delta' && !deltaActive) return;
+      const onChainCfg: OnChainConfigSnapshot = {
+        cFleet,
+        t1,
+        t2,
+        sMaxBps,
+        twapWindow: BigInt(twapWindow),
+        holdPeriod,
+        windowSec: window,
+        delaySec: delay,
+        bound: bnd[0],
+      };
+
+      const ensRecords = ensSnap?.agents ?? [];
+      const rootLossBound = ensSnap?.rootLossBound ?? null;
+
+      const frozen = await Promise.all(
+        ensRecords.map((rec) =>
+          rd<boolean>(CONFIG, configAbi, 'frozen', [rec.address ?? accountOf(rec.label as KnownName)]),
+        ),
+      );
+
+      const list: FleetAgent[] = [];
+      ensRecords.forEach((rec, i) => {
+        if (rec.label === 'delta' && !deltaActive && rec.status !== 'active') return;
+        const check = verifyEnsRecords(rec.limits, rootLossBound, onChainCfg);
         list.push({
-          name: n,
-          ens: '', // ENS names are added later
-          role: n === 'risk' ? 'co-signer' : 'trader',
-          status: frozen[i] ? 'frozen' : 'active',
-          model: '',
-          account: accountOf(n),
-          verified: false,
+          name: rec.label as AgentName,
+          ens: rec.ens,
+          role: toAgentRole(rec.role),
+          status: toAgentStatus(rec.status, frozen[i]),
+          model: rec.model ?? '',
+          account: rec.address ?? undefined,
+          verified: check.verified,
+          live: true,
+          ensRole: rec.role,
+          ensModel: rec.model,
+          ensStatus: rec.status,
+          ensUrl: ensAppUrl(rec.ens),
+          onChainFrozen: frozen[i],
+          verifyReason: check.reason,
+          erc8004Id: rec.erc8004Id,
+          erc8004Url: rec.erc8004Id ? erc8004TokenUrl(rec.erc8004Id) : undefined,
+          erc8004Registered: rec.erc8004Registered,
+          endpointWeb: rec.endpointWeb,
+          agentContext: rec.agentContext,
         });
       });
 
@@ -260,6 +334,10 @@ export function useLiveFeed() {
       const feed = feedBusy ? Promise.resolve() : (feedBusy = true, pollEvents()).then(
         () => !stopped && setFeedReconnecting(false),
         (err) => {
+          if (isBeyondHeadError(err)) {
+            console.warn('[kavach] log head behind, retrying next poll');
+            return;
+          }
           console.error('[kavach] log feed failed, will retry', err);
           if (!stopped) setFeedReconnecting(true);
         },
@@ -274,6 +352,11 @@ export function useLiveFeed() {
       clearInterval(id);
     };
   }, [tick]);
+
+  const events = useMemo(
+    () => [...liveEvents, ...evidenceEvents].sort((a, b) => b.ts - a.ts),
+    [liveEvents, evidenceEvents],
+  );
 
   return { events, agents, queue, pendingRule, bound, feedReconnecting, refresh };
 }

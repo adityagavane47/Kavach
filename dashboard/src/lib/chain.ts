@@ -27,11 +27,24 @@ export const routerAbi = routerAbiJson as unknown as Abi;
 export const configAbi = configAbiJson as unknown as Abi;
 export const fleetCapAbi = fleetCapAbiJson as unknown as Abi;
 
+export const ENS_ROOT = addresses.ens.name;
+export const UNIVERSAL_RESOLVER = addresses.ens.universalResolver as Address;
+export const ENS_RESOLVERS = addresses.ens.resolvers as Record<string, Address>;
+export const ERC8004 = addresses.ens.erc8004;
+
 export const RPC_URL = process.env.NEXT_PUBLIC_SEPOLIA_RPC || undefined; // undefined = viem's public default
 
-/** Reads: eth_call, getBlock, multicall, readContract. */
+const sepoliaWithEnsV2 = {
+  ...sepolia,
+  contracts: {
+    ...sepolia.contracts,
+    ensUniversalResolver: { address: UNIVERSAL_RESOLVER },
+  },
+} as const;
+
+/** Reads: eth_call, getBlock, multicall, readContract, ENS Universal Resolver. */
 export const publicClient = createPublicClient({
-  chain: sepolia,
+  chain: sepoliaWithEnsV2,
   transport: http(RPC_URL),
   batch: { multicall: true },
 });
@@ -169,11 +182,24 @@ export function decodeRule(key: string, data: Hex): string {
 export const LOG_CHUNK = 2000n;
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
+export const isBeyondHeadError = (e: any) =>
+  e?.name === 'InvalidParamsRpcError' ||
+  e?.code === -32602 ||
+  /beyond current head|block range extends|after current head/i.test(
+    String(e?.details ?? e?.shortMessage ?? e?.message ?? e),
+  );
+
 const isRangeError = (e: any) =>
-  /range|limit|exceed|too many|too large|10 block|response size|query returned more/i.test(String(e?.details ?? e?.shortMessage ?? e?.message ?? e));
+  !isBeyondHeadError(e) &&
+  /range|limit|exceed|too many|too large|10 block|response size|query returned more/i.test(
+    String(e?.details ?? e?.shortMessage ?? e?.message ?? e),
+  );
 const isRetryable = (e: any) =>
-  /429|rate|timeout|timed out|fetch failed|network|503|502|504|HTTP request failed/i.test(String(e?.details ?? e?.shortMessage ?? e?.message ?? e)) ||
-  e?.status === 429;
+  !isBeyondHeadError(e) &&
+  (/429|rate|timeout|timed out|fetch failed|network|503|502|504|HTTP request failed/i.test(
+    String(e?.details ?? e?.shortMessage ?? e?.message ?? e),
+  ) ||
+    e?.status === 429);
 
 /**
  * getContractEvents over [from, to] via the LOGS client. Halves the range on range errors and backs off
@@ -186,6 +212,7 @@ export async function getEventsRange(address: Address, abi: Abi, from: bigint, t
     try {
       return await logsClient.getContractEvents({ address, abi, fromBlock: from, toBlock: to });
     } catch (err) {
+      if (isBeyondHeadError(err)) throw err;
       if (to > from && isRangeError(err)) {
         const mid = from + (to - from) / 2n;
         return [...(await getEventsRange(address, abi, from, mid)), ...(await getEventsRange(address, abi, mid + 1n, to))];
