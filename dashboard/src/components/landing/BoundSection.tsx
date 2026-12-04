@@ -1,14 +1,19 @@
-import { ASSUMPTIONS, BOUND, NOT_COVERED, PARAMS } from '@/lib/bound';
+'use client';
 
-const fmt = (n: number) => n.toLocaleString('en-US');
+import { ASSUMPTIONS, BOUND, NOT_COVERED, PARAMS } from '@/lib/bound';
+import { useBoundReads } from '@/lib/useBoundReads';
+
 const pct = (n: number) => `${+(n * 100).toFixed(2)}%`;
 
 export function BoundSection() {
+  const r = useBoundReads();
+  const live = r.status === 'ok';
+  const wait = r.status === 'error' ? 'unavailable' : '…';
   const params: [string, string, string][] = [
-    ['C', 'fleet', `${fmt(PARAMS.cFleet)} ${PARAMS.token} per window`],
-    ['W', '', `${PARAMS.windowHours} hours`],
-    ['T', '', `${PARAMS.timelockHours} hours (the rule-change time-lock)`],
-    ['s', 'max', `${pct(PARAMS.sMax)} (maximum slippage against the TWAP)`],
+    ['C', 'fleet', `${live ? r.capText : wait} ${PARAMS.token} per window`],
+    ['W', '', `${live ? r.windowHours : wait} hours`],
+    ['T', '', `${live ? r.timelockHours : wait} hours (the rule-change time-lock)`],
+    ['s', 'max', `${live ? pct(r.sMaxBps! / 10000) : wait} (maximum slippage against the TWAP)`],
     ['f', 'pool', `${pct(PARAMS.fPool)} (Uniswap pool fee)`],
   ];
   return (
@@ -36,7 +41,7 @@ export function BoundSection() {
           ))}
           <div className="grid grid-cols-[5rem_1fr] py-3">
             <dt className="font-semibold">B</dt>
-            <dd className="font-semibold">{BOUND.amount} {BOUND.token} per {BOUND.windowHours} hours</dd>
+            <dd className="font-semibold">{live ? r.amount : wait} {BOUND.token} per {live ? r.windowHours : BOUND.windowHours} hours</dd>
           </div>
         </dl>
 

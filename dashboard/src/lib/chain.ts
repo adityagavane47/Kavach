@@ -29,10 +29,18 @@ export const fleetCapAbi = fleetCapAbiJson as unknown as Abi;
 
 export const RPC_URL = process.env.NEXT_PUBLIC_SEPOLIA_RPC || undefined; // undefined = viem's public default
 
+/** Reads: eth_call, getBlock, multicall, readContract. */
 export const publicClient = createPublicClient({
   chain: sepolia,
   transport: http(RPC_URL),
   batch: { multicall: true },
+});
+
+/** ALL eth_getLogs go through this client (never the Alchemy read RPC, whose free tier caps ranges at 10 blocks). */
+export const LOGS_RPC_URL = process.env.NEXT_PUBLIC_LOGS_RPC || 'https://ethereum-sepolia-rpc.publicnode.com';
+export const logsClient = createPublicClient({
+  chain: sepolia,
+  transport: http(LOGS_RPC_URL, { retryCount: 0, timeout: 15_000 }), // retries/backoff are handled below
 });
 
 // ---------------------------------------------------------------- names and tokens
@@ -158,26 +166,39 @@ export function decodeRule(key: string, data: Hex): string {
 
 // ---------------------------------------------------------------- bounded log reads
 
-/** getContractEvents over a block range, split in halves if the RPC refuses a range. */
-export async function getEventsChunked(address: Address, abi: Abi, from: bigint, to: bigint, chunk = 5000n): Promise<any[]> {
+export const LOG_CHUNK = 2000n;
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+const isRangeError = (e: any) =>
+  /range|limit|exceed|too many|too large|10 block|response size|query returned more/i.test(String(e?.details ?? e?.shortMessage ?? e?.message ?? e));
+const isRetryable = (e: any) =>
+  /429|rate|timeout|timed out|fetch failed|network|503|502|504|HTTP request failed/i.test(String(e?.details ?? e?.shortMessage ?? e?.message ?? e)) ||
+  e?.status === 429;
+
+/**
+ * getContractEvents over [from, to] via the LOGS client. Halves the range on range errors and backs off
+ * exponentially (with jitter) on 429s and timeouts.
+ */
+export async function getEventsRange(address: Address, abi: Abi, from: bigint, to: bigint): Promise<any[]> {
   if (from > to) return [];
-  const out: any[] = [];
-  for (let start = from; start <= to; start += chunk) {
-    const end = start + chunk - 1n > to ? to : start + chunk - 1n;
-    out.push(...(await getRange(address, abi, start, end)));
-  }
-  return out;
-}
-
-async function getRange(address: Address, abi: Abi, from: bigint, to: bigint): Promise<any[]> {
-  try {
-    return await publicClient.getContractEvents({ address, abi, fromBlock: from, toBlock: to });
-  } catch (err) {
-    if (to - from < 100n) throw err;
-    const mid = from + (to - from) / 2n;
-    return [...(await getRange(address, abi, from, mid)), ...(await getRange(address, abi, mid + 1n, to))];
+  let delay = 500;
+  for (let attempt = 0; ; attempt++) {
+    try {
+      return await logsClient.getContractEvents({ address, abi, fromBlock: from, toBlock: to });
+    } catch (err) {
+      if (to > from && isRangeError(err)) {
+        const mid = from + (to - from) / 2n;
+        return [...(await getEventsRange(address, abi, from, mid)), ...(await getEventsRange(address, abi, mid + 1n, to))];
+      }
+      if (attempt >= 5 || !isRetryable(err)) throw err;
+      await sleep(delay + Math.random() * 250);
+      delay *= 2;
+    }
   }
 }
 
-export const DEPLOY_FLOOR = BigInt(addresses.pool.deployBlock);
-export const WINDOW_SECONDS_FALLBACK = 24 * 3600;
+/**
+ * Core deployment block: where the backfill starts. Not in shared/addresses.json (its pool.deployBlock is
+ * the earlier token/pool deploy), so it is configurable.
+ */
+export const CORE_DEPLOY_BLOCK = BigInt(process.env.NEXT_PUBLIC_CORE_DEPLOY_BLOCK || 12267375);

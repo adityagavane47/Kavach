@@ -4,8 +4,8 @@ import { useEffect, useRef, useState } from 'react';
 import type { Address, Hex } from 'viem';
 import type { AgentInfo, AgentName, KavachEvent } from '@shared/events';
 import {
-  CONFIG, DEPLOY_FLOOR, FLEET_CAP_ADDR, ROUTER, accountOf, bytes32Text, configAbi, decodeRule, fleetCapAbi,
-  fmtQuote, fmtToken, getEventsChunked, getOp, nameOf, publicClient, routerAbi, shortAddr, symbolOf,
+  CONFIG, CORE_DEPLOY_BLOCK, FLEET_CAP_ADDR, LOG_CHUNK, ROUTER, accountOf, bytes32Text, configAbi, decodeRule, fleetCapAbi,
+  fmtQuote, fmtToken, getEventsRange, getOp, logsClient, nameOf, publicClient, routerAbi, shortAddr, symbolOf,
   type Op,
 } from './chain';
 
@@ -29,7 +29,6 @@ export interface LiveBound {
 }
 
 const POLL_MS = 6000;
-const LOOKBACK = BigInt(process.env.NEXT_PUBLIC_LOG_LOOKBACK || 20000);
 const QUEUE_SCAN = 60n; // most recent ops checked for the approval queue
 
 interface Entry { ev: KavachEvent; bn: bigint; li: number }
@@ -46,6 +45,8 @@ export function useLiveFeed() {
   const [pendingRule, setPendingRule] = useState<Extract<KavachEvent, { type: 'RuleChangeQueued' }>>();
   const [bound, setBound] = useState<LiveBound>({ status: 'loading' });
   const [tick, setTick] = useState(0);
+  /** True while the eth_getLogs feed is failing. Independent of `bound`, which only needs eth_call reads. */
+  const [feedReconnecting, setFeedReconnecting] = useState(false);
 
   const entries = useRef<Entry[]>([]);
   const cursor = useRef<bigint | null>(null);
@@ -148,37 +149,36 @@ export function useLiveFeed() {
     }
 
     async function pollEvents() {
-      const latest = await publicClient.getBlockNumber();
-      let from: bigint;
-      if (cursor.current == null) {
-        const back = latest > LOOKBACK ? latest - LOOKBACK : 0n;
-        from = back > DEPLOY_FLOOR ? back : DEPLOY_FLOOR;
-      } else {
-        from = cursor.current + 1n;
+      const latest = await logsClient.getBlockNumber();
+      let from = cursor.current == null ? CORE_DEPLOY_BLOCK : cursor.current + 1n;
+      // Backfill from the core deployment block in 2,000-block chunks, committing after each so a failure
+      // later in the range keeps what was already loaded and resumes from the failed chunk.
+      while (from <= latest && !stopped) {
+        const to = from + LOG_CHUNK - 1n > latest ? latest : from + LOG_CHUNK - 1n;
+        // Events come from BOTH contracts: trades from the router, fleet/rule events from Config.
+        const [r, c] = await Promise.all([
+          getEventsRange(ROUTER, routerAbi, from, to),
+          getEventsRange(CONFIG, configAbi, from, to),
+        ]);
+        const logs = [...r, ...c].sort((x, y) => Number(x.blockNumber - y.blockNumber) || x.logIndex - y.logIndex);
+        const added: Entry[] = [];
+        for (const log of logs) {
+          const ev = await toEvent(log);
+          if (ev) added.push({ ev, bn: log.blockNumber, li: log.logIndex });
+        }
+        cursor.current = to;
+        if (added.length) {
+          entries.current = [...entries.current, ...added]
+            .sort((x, y) => Number(x.bn - y.bn) || x.li - y.li)
+            .slice(-500);
+          if (!stopped) setEvents(entries.current.map((e) => e.ev).reverse());
+        }
+        from = to + 1n;
       }
-      if (from > latest) return latest;
-      // Events come from BOTH contracts: trades from the router, fleet/rule events from Config.
-      const [r, c] = await Promise.all([
-        getEventsChunked(ROUTER, routerAbi, from, latest),
-        getEventsChunked(CONFIG, configAbi, from, latest),
-      ]);
-      const logs = [...r, ...c].sort((x, y) => Number(x.blockNumber - y.blockNumber) || x.logIndex - y.logIndex);
-      const added: Entry[] = [];
-      for (const log of logs) {
-        const ev = await toEvent(log);
-        if (ev) added.push({ ev, bn: log.blockNumber, li: log.logIndex });
-      }
-      cursor.current = latest;
-      if (added.length) {
-        entries.current = [...entries.current, ...added]
-          .sort((x, y) => Number(x.bn - y.bn) || x.li - y.li)
-          .slice(-500);
-        if (!stopped) setEvents(entries.current.map((e) => e.ev).reverse());
-      }
-      return latest;
     }
 
-    async function readState(block: bigint) {
+    async function readState() {
+      const block = await publicClient.getBlockNumber();
       const [bnd, paused, cFleet, used, window, holdPeriod, pending, nextOp] = await Promise.all([
         rd<readonly [bigint, boolean]>(CONFIG, configAbi, 'bound'),
         rd<boolean>(CONFIG, configAbi, 'paused'),
@@ -250,14 +250,21 @@ export function useLiveFeed() {
       });
     }
 
+    // Two independent failure domains: the bound/queue/agents (eth_call) and the event feed (eth_getLogs).
+    let feedBusy = false; // a long backfill must not overlap the next poll
     async function run() {
-      try {
-        const block = await pollEvents();
-        await readState(block);
-      } catch (err) {
-        console.error('[kavach] live read failed', err);
+      const state = readState().catch((err) => {
+        console.error('[kavach] state read failed', err);
         if (!stopped) setBound((b) => (b.status === 'ok' ? b : { status: 'error' }));
-      }
+      });
+      const feed = feedBusy ? Promise.resolve() : (feedBusy = true, pollEvents()).then(
+        () => !stopped && setFeedReconnecting(false),
+        (err) => {
+          console.error('[kavach] log feed failed, will retry', err);
+          if (!stopped) setFeedReconnecting(true);
+        },
+      ).finally(() => { feedBusy = false; });
+      await Promise.all([state, feed]);
     }
 
     run();
@@ -268,5 +275,5 @@ export function useLiveFeed() {
     };
   }, [tick]);
 
-  return { events, agents, queue, pendingRule, bound, refresh };
+  return { events, agents, queue, pendingRule, bound, feedReconnecting, refresh };
 }

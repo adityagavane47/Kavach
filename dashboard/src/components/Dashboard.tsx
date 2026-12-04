@@ -20,9 +20,9 @@ function MockDashboard() {
 }
 
 function LiveDashboard() {
-  const { events, agents, queue, pendingRule, bound, refresh } = useLiveFeed();
+  const { events, agents, queue, pendingRule, bound, feedReconnecting, refresh } = useLiveFeed();
   return (
-    <Layout header={<Header pendingRule={pendingRule} live={bound} />}>
+    <Layout header={<Header pendingRule={pendingRule} live={bound} feedReconnecting={feedReconnecting} />}>
       <FleetPanel agents={agents} />
       <ActivityFeed events={events} />
       <ApprovalQueue queue={queue} live onDone={refresh} />

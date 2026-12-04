@@ -17,7 +17,7 @@ type Queued = Extract<KavachEvent, { type: 'RuleChangeQueued' }>;
 const RISK_KEYS = ['ROUTER', 'TREASURY', 'GUARDIAN', 'OWNER'];
 
 /** `live` is set on the Sepolia path (Config.bound() + FleetCap); absent in ?mock=1. */
-export function Header({ pendingRule, live }: { pendingRule?: Queued; live?: LiveBound }) {
+export function Header({ pendingRule, live, feedReconnecting }: { pendingRule?: Queued; live?: LiveBound; feedReconnecting?: boolean }) {
   const [open, setOpen] = useState(false);
   const amount = live ? (live.amount ?? '…') : BOUND.amount;
   const hours = live ? (live.windowHours ?? 24) : BOUND.windowHours;
@@ -78,6 +78,11 @@ export function Header({ pendingRule, live }: { pendingRule?: Queued; live?: Liv
           {live?.status === 'loading' && <span className="text-steel">Reading Sepolia</span>}
           {live?.status === 'error' && <span className="text-oxblood">Could not reach Sepolia RPC. This number is not verified.</span>}
           {live?.paused && <span className="font-semibold text-oxblood">Fleet paused</span>}
+          {feedReconnecting && (
+            <span className="border border-steel px-2 py-0.5 text-t17 text-steel" role="status">
+              Feed reconnecting
+            </span>
+          )}
           <PressButton onClick={() => setOpen((o) => !o)} aria-expanded={open} className="underline underline-offset-4">
             Assumptions
           </PressButton>

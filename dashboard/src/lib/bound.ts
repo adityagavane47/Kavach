@@ -18,9 +18,7 @@ export const BOUND = {
   windowHours: PARAMS.windowHours,
 } as const;
 
-export const FLEET_CAP = PARAMS.cFleet;
-/** Mock: notional the fleet has spent in the current window. Later from FleetCap. */
-export const SPENT = 4230;
+
 
 export const ASSUMPTIONS = [
   'The guardian is honest and can pause the fleet within the time-lock T.',
