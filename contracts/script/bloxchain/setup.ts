@@ -53,6 +53,7 @@ import {
   keccak256,
   parseAbi,
   parseAbiParameters,
+  parseEventLogs,
   stringToHex,
   toFunctionSelector,
   type Account,
@@ -165,7 +166,7 @@ const SWAP_ROUTER_ABI = parseAbi([
 // ============ CLI ============
 
 const argv = process.argv.slice(2);
-const step = argv[0] as 'accounts' | 'configure' | 'queue' | 'execute' | 'demo' | undefined;
+const step = argv[0] as 'accounts' | 'configure' | 'queue' | 'queued' | 'execute' | 'demo' | undefined;
 const flag = (name: string) => argv.includes(name);
 const opt = (name: string) => {
   const i = argv.indexOf(name);
@@ -173,10 +174,11 @@ const opt = (name: string) => {
 };
 const network = (opt('--network') ?? 'local') as 'local' | 'sepolia';
 const dryRun = flag('--dry-run');
-if (!step || !['accounts', 'configure', 'queue', 'execute', 'demo'].includes(step)) {
+if (!step || !['accounts', 'configure', 'queue', 'queued', 'execute', 'demo'].includes(step)) {
   throw new Error(
     'usage: npx tsx setup.ts <accounts|configure|demo> [--network local|sepolia] [--dry-run]\n' +
       '       npx tsx setup.ts queue --key <KEY> --value <v[,v2]> [--allow-bound-change] [--network ..] [--dry-run]\n' +
+      '       npx tsx setup.ts queued --tx <hash> [--network ..]   (read-only: id/eta of a queued change)\n' +
       '       npx tsx setup.ts execute --id <N> [--network ..] [--dry-run]'
   );
 }
@@ -331,7 +333,7 @@ async function makeCtx(): Promise<Ctx> {
     attacker: null,
   };
   const ctx: Ctx = { chain, client, blox, roles, signerWallets: {} };
-  if (!dryRun) {
+  if (!dryRun && step !== 'queued') {
     if (step !== 'execute') {
       const owner = await keystoreAccount('owner');
       if (!same(owner.address, roles.owner)) throw new Error(`keystore "owner" is ${owner.address}, expected ${roles.owner}`);
@@ -1003,6 +1005,34 @@ const keyBytes32 = (k: string): Hex => `0x${Buffer.from(k, 'utf8').toString('hex
 const istOf = (unix: number | bigint) =>
   new Date(Number(unix) * 1000).toLocaleString('en-GB', { timeZone: 'Asia/Kolkata', hour12: false }) + ' IST';
 
+/**
+ * Id and eta of the change a tx queued. Primary: decode RuleChangeQueued from Config's own logs in the receipt
+ * (Config emits it, not the treasury account). Fallback: pendingChanges() read AT the receipt's block (a plain
+ * latest read can hit a node that has not seen the block yet), minus `before`.
+ */
+async function queuedFromTx(ctx: Ctx, cfg: Address, hash: Hex, before: readonly bigint[] = []) {
+  const rc = await ctx.client.waitForTransactionReceipt({ hash });
+  const ev = parseEventLogs({ abi: CONFIG_ABI, eventName: 'RuleChangeQueued', logs: rc.logs.filter((l) => same(l.address, cfg)) })[0];
+  if (ev) return { id: ev.args.id, eta: ev.args.eta, key: ev.args.key, block: rc.blockNumber, via: 'RuleChangeQueued event' };
+  const pending = await ctx.client.readContract({ address: cfg, abi: CONFIG_ABI, functionName: 'pendingChanges', blockNumber: rc.blockNumber });
+  const id = pending.find((x) => !before.includes(x));
+  if (id === undefined) return undefined;
+  const [key, , eta] = await ctx.client.readContract({ address: cfg, abi: CONFIG_ABI, functionName: 'changes', args: [id], blockNumber: rc.blockNumber });
+  return { id, eta: BigInt(eta), key, block: rc.blockNumber, via: 'pendingChanges() at receipt block' };
+}
+
+async function stepQueued(ctx: Ctx): Promise<void> {
+  const tx = opt('--tx');
+  if (!tx || !/^0x[0-9a-fA-F]{64}$/.test(tx)) throw new Error('--tx <hash> is required');
+  const cfg = loadDeployments().core.config;
+  const q = await queuedFromTx(ctx, cfg, tx as Hex);
+  if (!q) throw new Error('no RuleChangeQueued event from Config in that tx');
+  const pending = await ctx.client.readContract({ address: cfg, abi: CONFIG_ABI, functionName: 'pendingChanges' });
+  log(`change id ${q.id}   key ${Buffer.from(q.key.slice(2), 'hex').toString('utf8').replace(/\0+$/, '')}   (via ${q.via}, block ${q.block})`);
+  log(`eta ${q.eta} = ${istOf(q.eta)}`);
+  log(`still pending now: ${pending.includes(q.id)}`);
+}
+
 async function stepQueue(ctx: Ctx): Promise<void> {
   const d = loadDeployments();
   const cfg = d.core.config;
@@ -1064,13 +1094,9 @@ async function stepQueue(ctx: Ctx): Promise<void> {
     ctx.guardianWallet!
   );
   log(`queued  tx ${hash}`);
-  const [b1, after] = await Promise.all([
-    ctx.client.readContract({ address: cfg, abi: CONFIG_ABI, functionName: 'bound' }),
-    ctx.client.readContract({ address: cfg, abi: CONFIG_ABI, functionName: 'pendingChanges' }),
-  ]);
-  const id = after.find((x) => !pending.includes(x));
-  const ch = id === undefined ? undefined : await ctx.client.readContract({ address: cfg, abi: CONFIG_ABI, functionName: 'changes', args: [id] });
-  log(`change id ${id}   eta ${ch ? `${ch[2]} = ${istOf(ch[2])}` : '?'}`);
+  const q = await queuedFromTx(ctx, cfg, hash, pending);
+  const b1 = await ctx.client.readContract({ address: cfg, abi: CONFIG_ABI, functionName: 'bound', blockNumber: q?.block });
+  log(q ? `change id ${q.id}   eta ${q.eta} = ${istOf(q.eta)}   (via ${q.via})` : 'WARNING: could not find the queued change id; run: setup.ts queued --tx ' + hash);
   log(`bound() now ${b1[0]} (was ${b0[0]})`);
   if (b1[0] !== b0[0] && !flag('--allow-bound-change')) log('WARNING: bound() moved. Cancel it: cast send <config> "cancelChange(uint256)" <id> --account guardian');
 }
@@ -1114,5 +1140,6 @@ log(`deployments dir ${DEPLOYMENTS}`);
 if (step === 'accounts') await stepAccounts(ctx);
 else if (step === 'configure') await stepConfigure(ctx);
 else if (step === 'queue') await stepQueue(ctx);
+else if (step === 'queued') await stepQueued(ctx);
 else if (step === 'execute') await stepExecute(ctx);
 else await stepDemo(ctx);
