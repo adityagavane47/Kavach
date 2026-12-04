@@ -1,0 +1,7 @@
+{
+  "_source": "https://docs.ens.domains/ens-deployments (Sepolia ENSv2); each address verified to have code on-chain on 2026-12-04",
+  "verifiableFactory": "0xda70306c98e97ece36f997a21368e53298572991",
+  "permissionedResolverImpl": "0x115eb53f0c60696633855f90b138178fb40b2b2c",
+  "userRegistryImpl": "0x9bd8a88719068d09ecee662f36c0e3856708366a",
+  "universalResolverV2": "0x24e1d8e068620b647ca097f961a61055f4f42d72"
+}

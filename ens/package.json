@@ -1,0 +1,15 @@
+{
+  "name": "kavach-ens",
+  "private": true,
+  "type": "module",
+  "description": "Kavach ENS scripts. Plans/simulates with viem; every real tx is sent with `cast send --account owner`. No private keys.",
+  "engines": { "node": ">=22" },
+  "scripts": {
+    "plan": "tsx src/plan.ts",
+    "verify": "tsx src/verify.ts",
+    "revert-test": "tsx src/revert-test.ts",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": { "viem": "^2.49.4" },
+  "devDependencies": { "@types/node": "^22.0.0", "tsx": "^4.23.15", "typescript": "^5.6.0" }
+}

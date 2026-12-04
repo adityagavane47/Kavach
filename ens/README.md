@@ -11,9 +11,24 @@ ens/scripts/register.sh             # mint -> commit -> wait 65s -> approve exac
 Addresses come from `config.sh` (source: https://docs.ens.domains/learn/deployments/).
 The commit secret is stored at `ens/.secrets/kavach.secret` (gitignored via `ens/.gitignore`).
 
-## TODO (tomorrow)
-- [ ] Deploy our own **PermissionedResolver** via the `VerifiableFactory` (UUPS proxy, implementation `PermissionedResolverImpl`
-      `0x115eb53f0c60696633855f90b138178fb40b2b2c`) and switch `kavach.eth` to it with `setResolver`.
-      Enhanced Access Control is required so each agent key can write ONLY its own `kavach.status`.
-      Tonight's resolver is `PublicResolverV2` (`0xdc4a563d00f5c3012b699794eb9e13a561be386f`), which cannot scope per-record writes.
+## Setup: PermissionedResolver + subnames + scoped roles
+EAC cannot scope a role per name inside one resolver (a text-key role applies to every name the instance serves), so
+there is ONE resolver instance per agent, plus one owner-only instance for `kavach.eth` + `treasury`. Each agent signer
+gets `ROLE_SET_TEXT` for the `kavach.status` key only, on its own instance only. Unaudited hackathon code.
+```bash
+cd ens && npm install
+npm run plan                      # read-only: stop-check, predicted addresses, 17 txs, simulations (sends nothing)
+./scripts/rehearse.sh             # full run on a local anvil fork (impersonated owner, no keys) + verify + revert-test
+./scripts/apply.sh --dry-run      # prints the cast commands
+./scripts/apply.sh                # real: `cast send --account owner` per tx, asks for 'yes' first, idempotent/resumable
+npm run verify                    # read-back through resolvers and the ENSv2 Universal Resolver + role matrix
+npm run revert-test               # simulation-only EAC proof (every non-status write and every cross-agent write reverts)
+npx tsx src/record-addresses.ts   # then commit shared/addresses.json on its own
+./scripts/status.sh fire gamma    # kavach.status=fired + revoke the agent's role
+./scripts/status.sh spawn delta   # kavach.status=active (guardian runs Config.activate first)
+```
+Protocol addresses are in `protocol.json` (docs.ens.domains/ens-deployments, checked for code on-chain). No script accepts a private key.
+
+## TODO
+- [ ] Demo prep: script where alpha's signer sends ONE real `setText` on gamma's name that reverts (fund the signer first).
 - [ ] Renew before expiry (registered for 1 year; grace period is 28 days).
