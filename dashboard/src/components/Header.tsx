@@ -8,13 +8,21 @@ import type { KavachEvent } from '@shared/events';
 import { ASSUMPTIONS, BOUND } from '@/lib/bound';
 import { SPRING } from '@/lib/motion';
 import { navigateWithTransition } from '@/lib/viewTransition';
+import type { LiveBound } from '@/lib/useLiveFeed';
 import { WalletButton } from './WalletButton';
 import { PressButton } from './Press';
 
 type Queued = Extract<KavachEvent, { type: 'RuleChangeQueued' }>;
 
-export function Header({ pendingRule }: { pendingRule?: Queued }) {
+const RISK_KEYS = ['ROUTER', 'TREASURY', 'GUARDIAN', 'OWNER'];
+
+/** `live` is set on the Sepolia path (Config.bound() + FleetCap); absent in ?mock=1. */
+export function Header({ pendingRule, live }: { pendingRule?: Queued; live?: LiveBound }) {
   const [open, setOpen] = useState(false);
+  const amount = live ? (live.amount ?? '…') : BOUND.amount;
+  const hours = live ? (live.windowHours ?? 24) : BOUND.windowHours;
+  const critical = !!live?.critical || (!!live && !!pendingRule && RISK_KEYS.includes(pendingRule.key));
+  const frac = live?.cap ? Math.min(1, Number((live.used ?? 0n) * 10000n / live.cap) / 10000) : 0;
   const router = useRouter();
   return (
     <header className="border-b border-steel px-6 py-6 sm:px-12 lg:pl-24 lg:pr-12">
@@ -51,24 +59,52 @@ export function Header({ pendingRule }: { pendingRule?: Queued }) {
           )}
         </AnimatePresence>
 
-        <h1 className="text-t21">Max fleet loss, next {BOUND.windowHours}h</h1>
+        <h1 className="text-t21">Max fleet loss, next {hours}h</h1>
         <div className="mt-1 flex flex-wrap items-baseline gap-x-6 gap-y-2">
           <span
             className="font-expanded w-fit text-t66 sm:text-t104"
             style={{ viewTransitionName: 'bound-number' } as React.CSSProperties}
           >
-            {BOUND.amount} <span className="text-t33">{BOUND.token}</span>
+            {amount} <span className="text-t33">{BOUND.token}</span>
           </span>
-          <span className="flex items-center gap-2 text-settled">
-            <svg viewBox="0 0 20 20" width="18" height="18" aria-hidden>
-              <path d="M3 10.5 8 15.5 17 5" fill="none" stroke="currentColor" strokeWidth="2.5" />
-            </svg>
-            Verified on-chain
-          </span>
+          {(!live || live.status === 'ok') && (
+            <span className="flex items-center gap-2 text-settled">
+              <svg viewBox="0 0 20 20" width="18" height="18" aria-hidden>
+                <path d="M3 10.5 8 15.5 17 5" fill="none" stroke="currentColor" strokeWidth="2.5" />
+              </svg>
+              {live ? `Read from Config.bound(), block ${live.block}` : 'Verified on-chain'}
+            </span>
+          )}
+          {live?.status === 'loading' && <span className="text-steel">Reading Sepolia</span>}
+          {live?.status === 'error' && <span className="text-oxblood">Could not reach Sepolia RPC. This number is not verified.</span>}
+          {live?.paused && <span className="font-semibold text-oxblood">Fleet paused</span>}
           <PressButton onClick={() => setOpen((o) => !o)} aria-expanded={open} className="underline underline-offset-4">
             Assumptions
           </PressButton>
         </div>
+
+        {live?.status === 'ok' && live.cap != null && (
+          <div className="mt-4 max-w-md">
+            <p id="cap-label" className="tnum">
+              Fleet spent {live.usedText} of {live.capText} kUSDC this window
+            </p>
+            <div
+              className="mt-2 h-1.5 w-full overflow-hidden bg-steel"
+              role="progressbar"
+              aria-labelledby="cap-label"
+              aria-valuemin={0}
+              aria-valuemax={100}
+              aria-valuenow={Math.round(frac * 100)}
+            >
+              <motion.div
+                className="h-full origin-left bg-brass"
+                initial={false}
+                animate={{ scaleX: frac }}
+                transition={SPRING}
+              />
+            </div>
+          </div>
+        )}
 
         <AnimatePresence initial={false}>
           {pendingRule && (
@@ -81,7 +117,11 @@ export function Header({ pendingRule }: { pendingRule?: Queued }) {
               transition={SPRING}
             >
               A rule change is waiting in the time-lock: {pendingRule.key} from {pendingRule.oldValue} to {pendingRule.newValue}.
-              The bound above does not change unless it executes. The guardian can cancel it.
+              {!live
+                ? ' The bound above does not change unless it executes. The guardian can cancel it.'
+                : critical
+                  ? ' It would replace the router, treasury, owner or guardian, so the bound above only holds if the guardian cancels it before it executes.'
+                  : ' The bound above already assumes the worst case if it executes. The guardian can cancel it.'}
             </motion.p>
           )}
         </AnimatePresence>

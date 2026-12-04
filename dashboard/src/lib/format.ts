@@ -3,7 +3,7 @@ import type { KavachEvent } from '@shared/events';
 export const etherscanTx = (hash: string) => `https://sepolia.etherscan.io/tx/${hash}`;
 export const shortHash = (h: string) => `${h.slice(0, 8)}…${h.slice(-6)}`;
 /** Stable key for an event (events carry no id). */
-export const eventKey = (e: KavachEvent) => e.txHash ?? JSON.stringify(e);
+export const eventKey = (e: KavachEvent) => (e.txHash ? `${e.txHash}:${JSON.stringify(e)}` : JSON.stringify(e));
 
 export function timeAgo(ts: number, now: number | null): string {
   if (now == null) return '';
@@ -81,6 +81,8 @@ export function describe(e: KavachEvent): { title: string; detail: string } {
       return { title: 'Fleet paused', detail: 'by the guardian' };
     case 'BoundUpdated':
       return { title: 'Bound updated', detail: `${e.bound} ${e.token} per ${e.windowHours} hours` };
+    case 'AttackBlocked':
+      return { title: `${e.agent} attack blocked`, detail: `${e.attack}: ${e.reason}` };
     case 'AgentThought':
       return { title: `${e.agent} thinks`, detail: e.text };
   }
