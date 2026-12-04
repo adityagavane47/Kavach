@@ -55,6 +55,21 @@
       "gamma": "0xf2313a7DaFE0ab85CE1b382Df29176D7B86cDD22",
       "risk": "0xEc64A0e31E2962c693C53B3001ee185A03535049",
       "delta": "0xBF6C7D0243aD77F866215e04a9AD32394DcB07F2"
+    },
+    "erc8004": {
+      "registry": "0x8004A818BFB912233c491871b3d84c89A494BD9e",
+      "interopAddress": "0x0001000003aa36a7148004a818bfb912233c491871b3d84c89a494bd9e",
+      "agentIds": {
+        "alpha": "11613",
+        "gamma": "11614",
+        "risk": "11615",
+        "delta": "11616"
+      },
+      "recordKeys": {
+        "context": "agent-context",
+        "endpointWeb": "agent-endpoint[web]",
+        "registration": "agent-registration[<interopAddress>][<agentId>]"
+      }
     }
   },
   "kavach": {
