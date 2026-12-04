@@ -1,0 +1,26 @@
+{
+  "name": "kavach-mcp",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Kavach MCP server: read-only fleet/bound tools + a guarded propose_trade for the delta seat (stdio only).",
+  "engines": { "node": ">=22" },
+  "scripts": {
+    "mcp:stdio": "tsx src/stdio.ts",
+    "typecheck": "tsc --noEmit",
+    "test": "node --import tsx --test test/*.test.ts",
+    "client": "tsx test/client.ts"
+  },
+  "dependencies": {
+    "@bloxchain/contracts": "2.0.0",
+    "@bloxchain/sdk": "2.0.2",
+    "@modelcontextprotocol/sdk": "^1.20.0",
+    "viem": "^2.49.4",
+    "zod": "^3.25.0"
+  },
+  "devDependencies": {
+    "@types/node": "^22.0.0",
+    "tsx": "^4.23.15",
+    "typescript": "^5.6.0"
+  }
+}
