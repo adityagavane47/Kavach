@@ -7,9 +7,10 @@
  * Fork upstream: FORK_URL (default: the public Sepolia endpoint).
  */
 import { execFileSync, spawn, type ChildProcess } from 'node:child_process';
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, relative, resolve } from 'node:path';
 import { createPublicClient, createWalletClient, http, parseAbi, type Address, type Hex, type PublicClient } from 'viem';
 import { Chain } from '../src/chain.js';
 import { REPO_DIR, loadConfig, type KavachConfig } from '../src/config.js';
@@ -21,6 +22,49 @@ const ERC20 = parseAbi([
   'function mint(address,uint256)',
   'function balanceOf(address) view returns (uint256)',
 ]);
+
+/**
+ * The fork shares chain id 11155111 with real Sepolia, so forge's chain-id-keyed broadcast/cache output would land on
+ * top of the real deployment records. Fork runs therefore write broadcast + cache to a temp dir, and these guards
+ * abort if that is not so or if anything under contracts/broadcast or the real contracts/deployments files changes.
+ */
+const FORGE_SCRATCH = mkdtempSync(join(tmpdir(), 'kavach-forge-'));
+const FORGE_ENV = { FOUNDRY_BROADCAST: join(FORGE_SCRATCH, 'broadcast'), FOUNDRY_CACHE_PATH: join(FORGE_SCRATCH, 'cache') };
+
+function assertScratchOutsideRepo(): void {
+  for (const d of Object.values(FORGE_ENV)) {
+    if (!relative(CONTRACTS, resolve(d)).startsWith('..')) throw new Error(`refusing: forge output dir ${d} is inside contracts/`);
+  }
+}
+
+/** sha256 of every file that holds real deployment records (never the fork's deployments/local). */
+function protectedFingerprint(): string {
+  const h = createHash('sha256');
+  const walk = (dir: string, keep: (rel: string) => boolean) => {
+    if (!existsSync(dir)) return;
+    for (const n of readdirSync(dir).sort()) {
+      const p = join(dir, n);
+      if (statSync(p).isDirectory()) walk(p, keep);
+      else if (keep(relative(CONTRACTS, p))) h.update(relative(CONTRACTS, p)).update(readFileSync(p));
+    }
+  };
+  walk(join(CONTRACTS, 'broadcast'), () => true);
+  walk(join(CONTRACTS, 'deployments'), (rel) => !rel.startsWith('deployments/local/'));
+  return h.digest('hex');
+}
+
+/** Run a forge step with redirected output and abort if the protected records changed underneath it. */
+function guardedForge(args: string[], env: Record<string, string>): void {
+  assertScratchOutsideRepo();
+  const before = protectedFingerprint();
+  try {
+    execFileSync('forge', args, { cwd: CONTRACTS, env: { ...process.env, ...env, ...FORGE_ENV }, stdio: 'pipe' });
+  } finally {
+    if (protectedFingerprint() !== before) {
+      throw new Error('ABORT: a fork run modified contracts/broadcast or contracts/deployments (real Sepolia records). Restore with git checkout.');
+    }
+  }
+}
 
 export interface Fork {
   rpc: string;
@@ -68,7 +112,9 @@ export async function startFork(extraEnv: Record<string, string> = {}): Promise<
     rpc = `http://127.0.0.1:${port}`;
     proc = spawn('anvil', ['--fork-url', process.env.FORK_URL ?? DEFAULT_FORK_URL, '--port', String(port), '--silent'], { stdio: 'ignore' });
     await waitUp(rpc);
+    const before = protectedFingerprint();
     prepareContracts(rpc);
+    if (protectedFingerprint() !== before) throw new Error('ABORT: fork preparation modified contracts/broadcast or contracts/deployments');
   } else {
     await waitUp(rpc);
   }
@@ -124,15 +170,11 @@ export async function startFork(extraEnv: Record<string, string> = {}): Promise<
       await rpcCall(rpc!, 'anvil_impersonateAccount', [owner]);
       await rpcCall(rpc!, 'anvil_setBalance', [owner, '0x56BC75E2D63100000']);
       try {
-        execFileSync('forge', ['script', 'script/DeepenPool.s.sol', '--rpc-url', rpc!, '--unlocked', '--sender', owner, '--broadcast'], {
-          cwd: CONTRACTS,
-          env: { ...process.env, KAVACH_DEPLOYMENTS_DIR: 'deployments/local' },
-          stdio: 'pipe',
+        guardedForge(['script', 'script/DeepenPool.s.sol', '--rpc-url', rpc!, '--unlocked', '--sender', owner, '--broadcast'], {
+          KAVACH_DEPLOYMENTS_DIR: 'deployments/local',
         });
       } finally {
         await rpcCall(rpc!, 'anvil_stopImpersonatingAccount', [owner]);
-        // the fork shares chain id 11155111: drop forge's records so they are not mistaken for Sepolia's
-        for (const d of ['broadcast/DeepenPool.s.sol', 'cache/DeepenPool.s.sol']) execFileSync('rm', ['-rf', join(CONTRACTS, d)]);
       }
     },
     stop: () => void proc?.kill('SIGTERM'),
@@ -145,11 +187,10 @@ function prepareContracts(rpc: string): void {
     execFileSync(cmd, args, { cwd: CONTRACTS, env: { ...process.env, LOCAL_RPC: rpc, ...env }, stdio: 'pipe' });
   mkdirSync(join(CONTRACTS, 'deployments/local'), { recursive: true });
   copyFileSync(join(CONTRACTS, 'deployments/11155111-tokens-pool.json'), join(CONTRACTS, 'deployments/local/11155111-tokens-pool.json'));
+  assertScratchOutsideRepo();
   const S = ['--prefix', 'script/bloxchain', 'tsx', 'script/bloxchain/setup.ts'];
   run('npx', [...S, 'accounts']);
-  run('forge', ['script', 'script/DeployCore.s.sol', '--rpc-url', rpc, '--unlocked', '--sender', '0xf39Fd6e51aad88F6F4ce6aB8827279cffFb92266', '--broadcast'], { KAVACH_DEPLOYMENTS_DIR: 'deployments/local' });
-  // The fork shares chain id 11155111: drop forge's broadcast records so they are not mistaken for Sepolia's.
-  for (const d of ['broadcast/DeployCore.s.sol', 'cache/DeployCore.s.sol']) execFileSync('rm', ['-rf', join(CONTRACTS, d)]);
+  guardedForge(['script', 'script/DeployCore.s.sol', '--rpc-url', rpc, '--unlocked', '--sender', '0xf39Fd6e51aad88F6F4ce6aB8827279cffFb92266', '--broadcast'], { LOCAL_RPC: rpc, KAVACH_DEPLOYMENTS_DIR: 'deployments/local' });
   run('npx', [...S, 'configure']);
   if (!existsSync(join(CONTRACTS, 'deployments/local/11155111-core.json'))) throw new Error('core deployment missing');
 }

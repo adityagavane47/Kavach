@@ -145,7 +145,38 @@ export class Signer {
     return this.submit(name, call, 'strict');
   }
 
-  private async submit(name: TraderName, call: RawCall, mode: 'strict' | 'skip'): Promise<Hex> {
+  /** Per-account queue: meta-txs for one account never overlap, so each signs against a settled nonce. */
+  private readonly queues = new Map<TraderName, Promise<unknown>>();
+
+  private submit(name: TraderName, call: RawCall, mode: 'strict' | 'skip'): Promise<Hex> {
+    const prev = this.queues.get(name) ?? Promise.resolve();
+    const run = prev.catch(() => undefined).then(() => this.submitOne(name, call, mode));
+    this.queues.set(name, run);
+    return run;
+  }
+
+  /** The agent signer's meta-tx nonce on its governed account (what the next signature must use). */
+  async signerNonce(name: TraderName): Promise<bigint> {
+    const accountAddr = this.cfg.addresses.accounts[name];
+    const gc = new GuardController(this.client, undefined, accountAddr, this.cfg.chain);
+    const signer = this.cfg.addresses.signers[name];
+    return gc.getSignerNonce(signer, signer); // readAs = the signer: the account only answers role holders
+  }
+
+  /** Poll getSignerNonce (exponential backoff, capped) until it is > `before`: RPC reads can lag the receipt. */
+  private async waitNonceAbove(name: TraderName, before: bigint, timeoutMs = 60_000): Promise<void> {
+    const start = Date.now();
+    let delay = 250;
+    for (;;) {
+      if ((await this.signerNonce(name)) > before) return;
+      if (Date.now() - start > timeoutMs) throw new Error(`${name} signer nonce did not advance past ${before} within ${timeoutMs}ms`);
+      await new Promise((r) => setTimeout(r, delay));
+      delay = Math.min(delay * 2, 4_000);
+    }
+  }
+
+  private async submitOne(name: TraderName, call: RawCall, mode: 'strict' | 'skip'): Promise<Hex> {
+    const nonceBefore = await this.signerNonce(name);
     const accountAddr = this.cfg.addresses.accounts[name];
     const agent = this.wallet(name);
     const relayer = this.wallet('relayer');
@@ -181,7 +212,9 @@ export class Signer {
       gas: innerGas + CALL_OVERHEAD,
       simulationMode: mode,
     });
+    await this.client.waitForTransactionReceipt({ hash: res.hash });
     await waitForTransactionAndAssertInner(this.client, res.hash);
+    await this.waitNonceAbove(name, nonceBefore);
     return res.hash;
   }
 
