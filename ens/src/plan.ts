@@ -7,8 +7,10 @@ import {
   AGENTS, DESC, FACTORY, MODEL, OWNER, REGISTRATION_ROLE_BITMAP, REGISTRY_SALT, RESOLVER_IMPL, ROLE, ROLE_SET_SUBREGISTRY,
   ROLE_SET_RESOLVER, ROLE_SET_TEXT, ROOT_LABEL, USER_REGISTRY_IMPL, VERSION, ALL_ROLES, ETH_REGISTRY, addrOf, client, deployData,
   fqdn, grantStatusData, labelId, predictProxy, readConfig, recordCalls, registryAbi, resolverAbi, resolverInit, resolverSalt,
-  signerOf, statusResource, short, addrs, type Records,
+  signerOf, statusResource, short, addrs, dns, textAbi, type Records,
 } from './lib.js';
+import { CONTEXT_KEY, REGISTRATION_VALUE, WEB_ENDPOINT_KEY, agentContext, agentIds, dashboardUrl, registrationKey } from './agent-meta.js';
+import { decodeFunctionResult, namehash } from 'viem';
 
 interface Step { n: number; desc: string; to: Address; data: Hex; simulate: 'live' | 'depends'; }
 const steps: Step[] = [];
@@ -99,6 +101,29 @@ async function main() {
     let granted = false;
     if (await hasCode(r)) granted = await client.readContract({ address: r, abi: resolverAbi, functionName: 'hasRoles', args: [statusResource, ROLE_SET_TEXT, signerOf(l)] });
     if (!granted) add(`${short(r)}.grantSetterRoles(setText "kavach.status", ${l} signer ${short(signerOf(l))})`, r, grantStatusData(signerOf(l)), 'depends');
+  }
+
+  // ---- 6. standard agent records (ENSIP-26 agent-context / agent-endpoint[web], ENSIP-25 agent-registration[...]); owner-only writes.
+  //         Skipped (with a notice) until DASHBOARD_URL is set / the ERC-8004 ids exist. Only differing values are queued.
+  const dash = dashboardUrl(); const ids = agentIds();
+  if (!dash) console.log('\nnote: DASHBOARD_URL unset -> agent-context / agent-endpoint[web] records NOT planned');
+  const readText = async (r: Address, name: string, key: string) => {
+    if (!(await hasCode(r))) return '';
+    try {
+      const raw = await client.readContract({ address: r, abi: resolverAbi, functionName: 'resolve', args: [dns(name), encodeFunctionData({ abi: textAbi, functionName: 'text', args: [namehash(name), key] })] });
+      return decodeFunctionResult({ abi: textAbi, functionName: 'text', data: raw });
+    } catch { return ''; }
+  };
+  for (const l of AGENTS) {
+    const want: [string, string][] = [];
+    if (dash) want.push([CONTEXT_KEY, agentContext(l, cfg.raw, dash, ids[l])], [WEB_ENDPOINT_KEY, dash]);
+    if (ids[l]) want.push([registrationKey(ids[l]!), REGISTRATION_VALUE]);
+    else console.log(`note: no ERC-8004 id for ${l} yet -> ENSIP-25 agent-registration record NOT planned`);
+    for (const [k, v] of want) {
+      if ((await readText(resolverOf[l]!, fqdn(l), k)) === v) continue;
+      add(`${fqdn(l)} setText "${k.length > 60 ? k.slice(0, 34) + '…' + k.slice(-14) : k}" (${v.length} chars)`, resolverOf[l]!,
+        encodeFunctionData({ abi: resolverAbi, functionName: 'setText', args: [dns(fqdn(l)), k, v] }));
+    }
   }
 
   // ---- print + simulate

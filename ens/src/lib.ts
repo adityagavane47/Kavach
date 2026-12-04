@@ -101,7 +101,8 @@ export async function readConfig() {
     cFleet: String(cFleet), t1: String(t1), t2: String(t2), sMaxBps: String(sMaxBps),
     twapWindow: String(twapWindow), holdPeriod: String(holdPeriod), windowSec: 86400, delaySec: 86400,
   });
-  return { limits, bound: String(bound), criticalChangePending };
+  const raw = { cFleet: BigInt(cFleet!), t1: BigInt(t1!), t2: BigInt(t2!), sMaxBps: BigInt(sMaxBps!), bound };
+  return { limits, bound: String(bound), criticalChangePending, raw };
 }
 
 // ---- deterministic addresses

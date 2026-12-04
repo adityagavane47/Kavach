@@ -1,10 +1,11 @@
 // Read-only check of the finished setup: resolvers, records (read back through each name's resolver and, if viem
 // supports it, through the ENSv2 Universal Resolver), and the role matrix. Exit code 1 on any mismatch.
-import { encodeFunctionData, decodeFunctionResult, namehash, zeroAddress, type Address } from 'viem';
+import { encodeFunctionData, decodeFunctionResult, keccak256, namehash, toHex, zeroAddress, type Address } from 'viem';
 import {
-  AGENTS, DESC, MODEL, ROLE, ROLE_SET_TEXT, ROOT_LABEL, VERSION, ETH_REGISTRY, addrOf, addrAbi, addrs, client, dns, fqdn,
-  predictProxy, readConfig, registryAbi, resolverAbi, resolverSalt, signerOf, statusResource, textAbi, REGISTRY_SALT, short,
+  AGENTS, DESC, OWNER, MODEL, ROLE, ROLE_SET_TEXT, ROOT_LABEL, VERSION, ETH_REGISTRY, addrOf, addrAbi, addrs, client, dns, fqdn,
+  predictProxy, readConfig, registryAbi, resolverAbi, resolverSalt, signerOf, statusResource, textAbi, REGISTRY_SALT, short, type Label,
 } from './lib.js';
+import { CONTEXT_KEY, REGISTRATION_VALUE, REGISTRY, WEB_ENDPOINT_KEY, agentContext, agentIds, dashboardUrl, fromDataUri, registrationKey, identityAbi } from './agent-meta.js';
 
 let bad = 0;
 const check = (ok: boolean, msg: string) => { console.log(`${ok ? 'ok  ' : 'FAIL'} ${msg}`); if (!ok) bad++; };
@@ -56,6 +57,35 @@ for (const x of AGENTS) for (const y of [...AGENTS]) {
   const root = await client.readContract({ address: resolverOf[y]!, abi: resolverAbi, functionName: 'hasRootRoles', args: [ROLE_SET_TEXT, signerOf(x)] });
   check(!root, `${x} signer has no root SET_TEXT on ${y}'s resolver`);
 }
+// ---- standard agent records: ENSIP-26 (agent-context, agent-endpoint[web]), ENSIP-25 (agent-registration[..][id]) + ERC-8004 entries
+const ids = agentIds(), dash = dashboardUrl();
+const stdKeys = (l: Label) => [CONTEXT_KEY, WEB_ENDPOINT_KEY, ...(ids[l] ? [registrationKey(ids[l]!)] : [])];
+if (!AGENTS.every((l) => ids[l])) console.log('\nskip ERC-8004 / ENSIP-25/26 checks: no agent ids in shared/addresses.json ens.erc8004 (or ENS_ERC8004_IDS)');
+else {
+  console.log('\n-- ERC-8004 + ENSIP-25/26');
+  if (!dash) console.log('note: DASHBOARD_URL unset -> agent-context/endpoint are checked for presence only, not exact value');
+  for (const l of AGENTS) {
+    const id = ids[l]!, r = resolverOf[l]!, n = fqdn(l);
+    const [ctx, web, reg] = await Promise.all([CONTEXT_KEY, WEB_ENDPOINT_KEY, registrationKey(id)].map((k) => textVia(r, n, k)));
+    check(dash ? ctx === agentContext(l, cfg.raw, dash, id) : !!ctx?.includes(n), `${n} agent-context ${dash ? '= generated text' : 'present'} (${ctx?.length} chars)`);
+    check(dash ? web === dash : /^https?:\/\//.test(web ?? ''), `${n} agent-endpoint[web] = ${web}`);
+    check(reg === REGISTRATION_VALUE, `${n} ${registrationKey(id).slice(0, 30)}…[${id}] = "${reg}"`);
+    // ERC-8004 side: owner EOA owns it, agentURI is a registration file naming this ENS name + registry + id (registry -> ENS direction of ENSIP-25)
+    const [own, uri] = await Promise.all([client.readContract({ address: REGISTRY, abi: identityAbi, functionName: 'ownerOf', args: [BigInt(id)] }),
+      client.readContract({ address: REGISTRY, abi: identityAbi, functionName: 'tokenURI', args: [BigInt(id)] })]);
+    check(own.toLowerCase() === OWNER.toLowerCase(), `ERC-8004 #${id} (${l}) owned by owner EOA ${short(own)}`);
+    let f: any = {}; try { f = fromDataUri(uri); } catch { /* not a data: URI */ }
+    const reg0 = f.registrations?.[0], ens = f.services?.find((x: any) => x.name === 'ENS');
+    check(f.name === n && ens?.endpoint === n && String(reg0?.agentId) === id && String(reg0?.agentRegistry).toLowerCase() === `eip155:${addrs.chainId}:${REGISTRY}`.toLowerCase(),
+      `ERC-8004 #${id} registration file: name/ENS service = ${n}, registry+id match`);
+  }
+  // nobody but the owner may write ANY of these keys: no agent signer holds SET_TEXT on their resources (own or other resolver), nor root-level
+  for (const x of AGENTS) for (const y of AGENTS) for (const k of stdKeys(y)) {
+    const res = BigInt(keccak256(toHex(k)));
+    const has = await client.readContract({ address: resolverOf[y]!, abi: resolverAbi, functionName: 'hasRoles', args: [res, ROLE_SET_TEXT, signerOf(x)] });
+    check(!has, `${x} signer cannot write ${k.length > 40 ? k.slice(0, 22) + '…' : k} on ${y}'s resolver`);
+  }
+}
 // end-to-end: the way apps/dashboard resolve names (ENSv2 Universal Resolver); needs a viem build that speaks UR v2
 try {
   const { createPublicClient, http } = await import('viem');
@@ -65,6 +95,13 @@ try {
   for (const l of AGENTS) {
     const st = await ur.getEnsText({ name: fqdn(l), key: 'kavach.status' });
     check(st === (l === 'delta' ? 'inactive' : 'active'), `Universal Resolver: ${fqdn(l)} kavach.status = ${st}`);
+  }
+  if (AGENTS.every((l) => ids[l])) for (const l of AGENTS) {
+    const id = ids[l]!;
+    for (const k of [CONTEXT_KEY, WEB_ENDPOINT_KEY, registrationKey(id)]) {
+      const v = await ur.getEnsText({ name: fqdn(l), key: k });
+      check(!!v && (k !== registrationKey(id) || v === REGISTRATION_VALUE), `Universal Resolver: ${fqdn(l)} ${k.length > 40 ? k.slice(0, 22) + '…' : k} = ${(v ?? '').slice(0, 40).replace(/\n/g, ' ')}${(v ?? '').length > 40 ? '…' : ''}`);
+    }
   }
   const lb = await ur.getEnsText({ name: 'kavach.eth', key: 'kavach.lossBound' });
   check(lb === cfg.bound, `Universal Resolver: kavach.eth kavach.lossBound = ${lb}`);

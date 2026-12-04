@@ -4,6 +4,7 @@ import { BaseError, ContractFunctionRevertedError, type Address } from 'viem';
 import {
   AGENTS, STATUS_KEY, VERSION, addrOf, client, dns, fqdn, predictProxy, resolverAbi, resolverSalt, signerOf, short, type Label,
 } from './lib.js';
+import { CONTEXT_KEY, WEB_ENDPOINT_KEY, agentIds, registrationKey } from './agent-meta.js';
 
 let bad = 0;
 async function attempt(signer: Address, resolver: Address, fn: 'setText' | 'setAddress', args: readonly unknown[]): Promise<string> {
@@ -35,6 +36,12 @@ for (const a of AGENTS) {
   for (const key of ['kavach.role', 'kavach.limits', 'description', 'kavach.model'])
     expect(`${a} writes its own ${key}`, await attempt(s, mine, 'setText', [dns(name), key, 'x']), 'revert EACUnauthorizedAccountRoles');
   expect(`${a} writes its own addr`, await attempt(s, mine, 'setAddress', [dns(name), 60n, addrOf(a)]), 'revert EACUnauthorizedAccountRoles');
+  // ENSIP-26 / ENSIP-25 records are owner-only: the agent's own key and every other agent's key must revert on every one of them
+  const std = [CONTEXT_KEY, WEB_ENDPOINT_KEY, registrationKey(agentIds()[a] ?? '1')];
+  for (const key of std)
+    expect(`${a} writes its own ${key.length > 40 ? key.slice(0, 22) + '…' : key}`, await attempt(s, mine, 'setText', [dns(name), key, 'x']), 'revert EACUnauthorizedAccountRoles');
+  for (const o of AGENTS.filter((x) => x !== a)) for (const key of [CONTEXT_KEY, WEB_ENDPOINT_KEY, registrationKey(agentIds()[o] ?? '1')])
+    expect(`${a} writes ${o}'s ${key.length > 40 ? key.slice(0, 22) + '…' : key}  (cross-agent)`, await attempt(s, resolverOf[o], 'setText', [dns(fqdn(o)), key, 'x']), 'revert EACUnauthorizedAccountRoles');
   for (const o of AGENTS.filter((x) => x !== a))
     expect(`${a} writes ${o}'s ${STATUS_KEY}  (cross-agent)`, await attempt(s, resolverOf[o], 'setText', [dns(fqdn(o)), STATUS_KEY, 'fired']), 'revert EACUnauthorizedAccountRoles');
 }

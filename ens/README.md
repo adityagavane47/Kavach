@@ -29,6 +29,26 @@ npx tsx src/record-addresses.ts   # then commit shared/addresses.json on its own
 ```
 Protocol addresses are in `protocol.json` (docs.ens.domains/ens-deployments, checked for code on-chain). No script accepts a private key.
 
+## Standard agent records: ENSIP-26 + ERC-8004 / ENSIP-25
+Mentor request. ERC-8004 is used ONLY as an identity link for ENS (CLAUDE.md), not as a feature.
+- **ENSIP-26** on `alpha|gamma|risk|delta.kavach.eth`: `agent-context` (Markdown: what it does, live Config limits, dashboard link) and
+  `agent-endpoint[web]` = dashboard URL. No `mcp`/`a2a` endpoint exists, so none is published.
+- **ERC-8004** IdentityRegistry `0x8004A818BFB912233c491871b3d84c89A494BD9e` (ERC-1967 proxy, "AgentIdentity" 2.0.0): the owner EOA registers
+  each agent, then `setAgentURI` to a `data:` URI of the generated registration file (name = ENS name, ENS + web + agentWallet services).
+- **ENSIP-25** on each name: `agent-registration[<ERC-7930 registry>][<agentId>] = "1"`. Sepolia registry encoding:
+  `0x0001000003aa36a7148004a818bfb912233c491871b3d84c89a494bd9e` (version 0001, eip155 0000, 3-byte chain ref aa36a7, 20-byte address).
+- Only the owner writes any of these keys; agent signers keep `ROLE_SET_TEXT` on `kavach.status` alone (verify.ts + revert-test.ts prove it).
+```bash
+export DASHBOARD_URL=https://<public dashboard>     # required; nothing in the repo supplies it
+npm run erc8004                                     # read-only: registry code/ABI check, simulated register(), generated files in .plan/registrations/
+./scripts/rehearse-8004.sh                          # full run on a local fork (no keys), ids in .plan/erc8004-ids.rehearse.json
+./scripts/erc8004.sh --dry-run                      # prints the cast commands
+./scripts/erc8004.sh                                # real: 4x register() + 4x setAgentURI via `cast send --account owner`, resumable
+ENS_ERC8004_IDS=.plan/erc8004-ids.json ./scripts/apply.sh   # queues + sends the agent-context / agent-endpoint / agent-registration setText txs
+npx tsx src/record-addresses.ts --erc8004           # writes shared/addresses.json ens.erc8004 (commit on its own)
+```
+After the ids are in `shared/addresses.json`, `plan.ts`, `verify.ts` and `revert-test.ts` pick them up with no env var.
+
 ## TODO
 - [ ] Demo prep: script where alpha's signer sends ONE real `setText` on gamma's name that reverts (fund the signer first).
 - [ ] Renew before expiry (registered for 1 year; grace period is 28 days).
