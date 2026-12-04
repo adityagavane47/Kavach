@@ -39,7 +39,7 @@ Assumptions B depends on (never break these):
 - **Uniswap** — every trade is a real Uniswap v3 swap; README must point to exact contracts/lines; FEEDBACK.md required.
 - **Bloxchain** — governed accounts via latest public `@bloxchain/contracts` + `@bloxchain/sdk` and official deployment addresses; demo shows an allowed and a rejected action on-chain.
 
-Do NOT add: x402, ERC-8004, mainnet, other chains, extra sponsors.
+Do NOT add: x402, mainnet, other chains, extra sponsors. ERC-8004 is used ONLY as an identity link for ENS (ENSIP-25), not as a feature.
 
 ## Repo layout and ownership
 
