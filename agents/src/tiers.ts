@@ -23,6 +23,10 @@ if (existsSync(envFile)) process.loadEnvFile(envFile);
 
 const argv = process.argv.slice(2);
 const send = argv.includes('--send');
+const arg = (n: string) => { const i = argv.indexOf(n); return i >= 0 ? argv[i + 1] : undefined; };
+// --resume-op <opId> --propose-tx <hash>: tier-2 propose already landed (e.g. a stale RPC read aborted the run); do NOT propose it again
+const resumeOp = arg('--resume-op') ? BigInt(arg('--resume-op')!) : undefined;
+const resumeTx = arg('--propose-tx') as `0x${string}` | undefined;
 const si = argv.indexOf('--stage');
 const stage = si >= 0 ? argv[si + 1] : 'both';
 if (!['both', 'tier2', 'tier3'].includes(stage ?? '')) throw new Error('--stage must be tier2 or tier3');
@@ -35,6 +39,7 @@ const { kUSDC, kWETH } = cfg.tokens;
 const acct = cfg.addresses.accounts.alpha;
 const f = (t: typeof kUSDC, v: bigint) => `${formatUnits(v, t.decimals)} ${t.symbol}`;
 const scan = (h: string) => `https://sepolia.etherscan.io/tx/${h}`;
+const ist = (sec: bigint) => new Date(Number(sec) * 1000).toLocaleString('en-IN', { timeZone: 'Asia/Kolkata', dateStyle: 'medium', timeStyle: 'medium' }) + ' IST';
 const abort = (m: string): never => { console.log(`ABORT: ${m}`); process.exit(1); };
 const quoter = JSON.parse(readFileSync(join(REPO_DIR, 'shared', 'addresses.json'), 'utf8')).uniswap.quoterV2 as Address;
 const QUOTER_ABI = parseAbi(['function quoteExactInputSingle((address tokenIn,address tokenOut,uint256 amountIn,uint24 fee,uint160 sqrtPriceLimitX96)) returns (uint256 amountOut,uint160,uint32,uint256)']);
@@ -96,6 +101,16 @@ if (!send) {
 
 signer.check(['relayer', 'alpha', ...(t2 ? (['risk'] as const) : [])]);
 const rows: string[] = [];
+/** RPC nodes behind the load balancer can lag a block: wait until the op is visible as Held (status 1). */
+async function waitHeld(opId: bigint, ms = 60_000) {
+  const t0 = Date.now();
+  for (;;) {
+    const op = await chain.getOp(opId);
+    if (op.status === 1) return op;
+    if (Date.now() - t0 > ms) return abort(`op ${opId} not visible as Held after ${ms}ms (status ${op.status})`);
+    await new Promise((r) => setTimeout(r, 1500));
+  }
+}
 async function proposeAndGet(trade: Trade, tier: number) {
   const hash = await signer.propose('alpha', trade);
   const rc = await chain.client.getTransactionReceipt({ hash });
@@ -109,8 +124,18 @@ async function proposeAndGet(trade: Trade, tier: number) {
 }
 
 if (t2) {
-  console.log('\n>> tier 2: propose');
-  const h = await proposeAndGet(t2, 2);
+  let h: { hash: `0x${string}`; opId: bigint; deadline: bigint };
+  if (resumeOp !== undefined) {
+    if (!resumeTx) abort('--resume-op needs --propose-tx');
+    const op = await waitHeld(resumeOp);
+    if (op.account.toLowerCase() !== acct.toLowerCase() || op.tier !== 2 || op.amountIn !== t2.amountIn) abort(`op ${resumeOp} is not alpha's 1,000 kUSDC tier-2 hold`);
+    console.log(`\n>> tier 2: resuming op ${resumeOp} (propose tx ${resumeTx}, deadline ${op.deadline}); NOT proposing again`);
+    h = { hash: resumeTx!, opId: resumeOp, deadline: op.deadline };
+  } else {
+    console.log('\n>> tier 2: propose');
+    h = await proposeAndGet(t2, 2);
+    await waitHeld(h.opId);
+  }
   const v = await risk.evaluate(h.opId);
   console.log(`risk.evaluate(${h.opId}): ${v.approve ? 'approve' : `NOT approving: ${v.why}`}`);
   if (!v.approve) abort(`risk declined: ${v.why}. The hold expires at ${h.deadline}; nothing else was sent`);
@@ -126,8 +151,8 @@ if (t2) {
 if (t3) {
   console.log('\n>> tier 3: propose (NOT approved here)');
   const h = await proposeAndGet(t3, 3);
-  console.log(`left HELD for the guardian: approve opId ${h.opId} from the dashboard before deadline ${h.deadline} (${new Date(Number(h.deadline) * 1000).toISOString()})`);
-  rows.push(`| Tier 3: 2,500 kUSDC -> kWETH | opId ${h.opId} | [propose](${scan(h.hash)}) → \`TradeHeld\` (tier 3) | held for guardian (deadline ${new Date(Number(h.deadline) * 1000).toISOString()}) |`);
+  console.log(`left HELD for the guardian: approve opId ${h.opId} from the dashboard before deadline ${h.deadline} (${new Date(Number(h.deadline) * 1000).toISOString()} = ${ist(h.deadline)})`);
+  rows.push(`| Tier 3: 2,500 kUSDC -> kWETH | opId ${h.opId} | [propose](${scan(h.hash)}) → \`TradeHeld\` (tier 3) | held for guardian (deadline ${ist(h.deadline)}) |`);
 }
 console.log('\n--- paste into README ---\n### Tier evidence (Sepolia, `alpha`)\n\n| Trade | Op | Proposed | Outcome |\n|---|---|---|---|');
 rows.forEach((r) => console.log(r));
