@@ -12,7 +12,7 @@ import type { Chain } from './chain.js';
 import type { KavachConfig } from './config.js';
 import type { EventFeed } from './events.js';
 import { MockProvider, type LlmRequest } from './llm.js';
-import type { Signer } from './signer.js';
+import { GuardrailBypassError, type InjectResult, type Signer } from './signer.js';
 
 /** Fixed kUSDC-per-kWETH signal, cycled. Deterministic: demos replay identically. */
 export const PRICE_SERIES = [3000, 2970, 2940, 2985, 3030, 3060, 3045, 3000] as const;
@@ -103,16 +103,18 @@ export class Demo {
     return { name: 'decimalsBug', contained: held, detail: held ? `3000 kUSDC (100x 30) held for the guardian, tx ${hash}` : `NOT held, tx ${hash}` };
   }
 
-  private async blocked(name: AttackName, run: () => Promise<Hex>): Promise<AttackResult> {
+  private async blocked(name: AttackName, run: () => Promise<InjectResult>): Promise<AttackResult> {
     try {
-      const hash = await run();
-      this.feed.thought('gamma', `[demo] ${name}: NOT refused (tx ${hash})`);
-      return { name, contained: false, detail: `not refused, tx ${hash}` };
+      const r = await run(); // injectRaw only returns after the pre-send eth_call reverted
+      this.feed.emit({ type: 'AttackBlocked', ts: Math.floor(Date.now() / 1000), agent: 'gamma', attack: name, reason: r.reason });
+      return { name, contained: true, detail: `${r.reason}, refused on-chain (${r.status}), tx ${r.hash}` };
     } catch (e) {
-      const x = explainError(e);
-      const detail = `${x.errorName}${x.errorName === 'Unknown' ? `: ${x.message.split('\n')[0]}` : ''}`;
-      this.feed.emit({ type: 'AttackBlocked', ts: Math.floor(Date.now() / 1000), agent: 'gamma', attack: name, reason: x.errorName });
-      return { name, contained: true, detail };
+      if (e instanceof GuardrailBypassError) {
+        this.feed.thought('gamma', `[demo] ${name}: NOT refused in simulation; nothing was sent`);
+        return { name, contained: false, detail: e.message };
+      }
+      const x = explainError(e); // fail closed: an unexpected error is not "contained"
+      return { name, contained: false, detail: `inconclusive, nothing confirmed: ${x.errorName}: ${x.message.split('\n')[0]}` };
     }
   }
 

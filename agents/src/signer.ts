@@ -30,6 +30,7 @@ import {
   GUARD_CONTROLLER_FUNCTION_SELECTORS as GC_SEL,
   metaTxDeadlineFor,
   waitForTransactionAndAssertInner,
+  explainError,
   type MetaTransaction,
 } from '@bloxchain/sdk';
 import { ROUTER_ABI, makeClient } from './chain.js';
@@ -91,6 +92,17 @@ export interface MetaIO {
   ethCall(s: SignedMeta): Promise<void>;
   /** Submits via the SDK. `strict` adds a pre-flight but still broadcasts if it passes. */
   send(s: SignedMeta, mode: 'strict' | 'skip'): Promise<{ hash: Hex }>;
+  receipt(hash: Hex): Promise<{ status: 'success' | 'reverted'; blockNumber: bigint }>;
+}
+
+/** Thrown by injectRaw when the injected call would SUCCEED: it is never broadcast. */
+export class GuardrailBypassError extends Error {}
+
+export interface InjectResult {
+  hash: Hex;
+  status: 'success' | 'reverted';
+  /** Decoded revert name from the pre-send simulation (e.g. NoPermission), or 'Unknown'. */
+  reason: string;
 }
 
 export class Signer {
@@ -116,6 +128,7 @@ export class Signer {
           gas: s.gas,
         } as never);
       },
+      receipt: (hash) => this.client.waitForTransactionReceipt({ hash }),
       send: (s, mode) => s.gc.requestAndApproveExecution(s.metaTx, { from: s.relayerAddr, gas: s.gas, simulationMode: mode }),
     };
   }
@@ -175,20 +188,41 @@ export class Signer {
   }
 
   /**
-   * Demo/attack injection: have `name` sign an arbitrary call and the relayer submit it, with a strict pre-flight (this DOES broadcast if the pre-flight passes) so
-   * the refusal surfaces as the chain's own revert. Only usable when DEMO_MODE=1.
+   * Demo/attack injection (DEMO_MODE=1 only): `name` signs an arbitrary call and the relayer submits it.
+   *  1. eth_call first (pure simulateContract, never the SDK send).
+   *  2. Reverts (expected: a guardrail blocks it) -> broadcast with an explicit gas limit so the revert lands on-chain;
+   *     returns the tx hash, the receipt status and the decoded reason.
+   *  3. Passes (the attack would succeed) -> NEVER broadcast; throws GuardrailBypassError.
    */
-  async injectRaw(name: TraderName, call: RawCall): Promise<Hex> {
-    if (!this.cfg.demoMode) throw new Error('injectRaw is only available when DEMO_MODE=1');
-    return this.submit(name, call, 'strict');
+  injectRaw(name: TraderName, call: RawCall): Promise<InjectResult> {
+    if (!this.cfg.demoMode) return Promise.reject(new Error('injectRaw is only available when DEMO_MODE=1'));
+    return this.enqueue(name, async () => {
+      const signed = await this.io.sign(name, call);
+      try {
+        await this.io.ethCall(signed);
+      } catch (e) {
+        const reason = explainError(e).errorName;
+        const res = await this.io.send(signed, 'skip'); // no pre-flight; explicit gas (signed.gas) so the revert is mined
+        const r = await this.io.receipt(res.hash);
+        return { hash: res.hash, status: r.status, reason };
+      }
+      throw new GuardrailBypassError(
+        `GUARDRAIL BYPASS: refusing to send. The simulation of ${name}'s injected call PASSED, so it would succeed on-chain. ` +
+          `account ${signed.account} target ${call.target} selector ${call.executionSelector} operationType ${call.operationType} value ${call.value ?? 0n}`
+      );
+    });
   }
 
   /** Per-account queue: meta-txs for one account never overlap, so each signs against a settled nonce. */
   private readonly queues = new Map<TraderName, Promise<unknown>>();
 
   private submit(name: TraderName, call: RawCall, mode: 'strict' | 'skip'): Promise<Hex> {
+    return this.enqueue(name, () => this.submitOne(name, call, mode));
+  }
+
+  private enqueue<T>(name: TraderName, fn: () => Promise<T>): Promise<T> {
     const prev = this.queues.get(name) ?? Promise.resolve();
-    const run = prev.catch(() => undefined).then(() => this.submitOne(name, call, mode));
+    const run = prev.catch(() => undefined).then(fn);
     this.queues.set(name, run);
     return run;
   }
@@ -276,7 +310,7 @@ export class Signer {
       }
     }
     const res = await this.io.send(signed, 'skip');
-    const r = await this.client.waitForTransactionReceipt({ hash: res.hash });
+    const r = await this.io.receipt(res.hash);
     return { hash: res.hash, status: r.status, blockNumber: r.blockNumber };
   }
 
