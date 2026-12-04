@@ -7,6 +7,12 @@
  *              Writes <deployments>/11155111-accounts.json, which DeployCore reads.
  *   configure  Run after DeployCore. For each account, one guard batch, one role batch, then router approvals.
  *              Every batch and approval is a meta-tx: the OWNER signs it, the GUARDIAN (broadcaster) submits it.
+ *   queue      Queue ONE Config change in Config's own 24h time-lock: --key <KEY> --value <v[,v2]>.
+ *              Owner signs the treasury meta-tx, guardian (broadcaster) submits it. Prints bound() before/after.
+ *              Refuses (unless --allow-bound-change) any change that moves bound(); simulates first.
+ *   execute    Config.executeChange(--id N) once eta has passed. Content was fixed at queue time and anyone may
+ *              call it, so the guardian keystore sends it directly. Cancel stays guardian-direct:
+ *              cast send <config> 'cancelChange(uint256)' <id> --account guardian
  *   demo       Local fork only. One allowed propose and several rejected actions, submitted by the relayer.
  *
  * What a trader account (alpha, gamma, delta) may do after `configure`:
@@ -20,7 +26,7 @@
  *   still applies to every queued change).
  *
  * Usage (from contracts/script/bloxchain):
- *   npx tsx setup.ts <accounts|configure|demo> [--network local|sepolia] [--dry-run]
+ *   npx tsx setup.ts <accounts|configure|queue|execute|demo> [--network local|sepolia] [--dry-run]
  *   --network local    (default) Anvil fork of Sepolia at LOCAL_RPC (default http://127.0.0.1:8545). Uses Anvil's
  *                      unlocked dev accounts through JSON-RPC: no key is ever read. Writes deployments/local/.
  *   --network sepolia  Real Sepolia at SEPOLIA_RPC. Owner and guardian come from the Foundry keystores
@@ -109,6 +115,8 @@ const BATCH_OVERHEAD = 5_000_000n; // trader guard batch (2 schemas, 3 targets) 
 const CALL_OVERHEAD = 3_000_000n;
 const INNER_GAS_APPROVE = 300_000n;
 const INNER_GAS_PROPOSE = 3_000_000n;
+// queueChange writes a Change struct + bytes + set entry: ~830k measured on Sepolia (300k ran out of gas, inner txId 3).
+const INNER_GAS_QUEUE_MIN = 500_000n;
 
 const ACCOUNT_NAMES = ['treasury', 'alpha', 'gamma', 'delta'] as const;
 type AccountName = (typeof ACCOUNT_NAMES)[number];
@@ -157,7 +165,7 @@ const SWAP_ROUTER_ABI = parseAbi([
 // ============ CLI ============
 
 const argv = process.argv.slice(2);
-const step = argv[0] as 'accounts' | 'configure' | 'demo' | undefined;
+const step = argv[0] as 'accounts' | 'configure' | 'queue' | 'execute' | 'demo' | undefined;
 const flag = (name: string) => argv.includes(name);
 const opt = (name: string) => {
   const i = argv.indexOf(name);
@@ -165,8 +173,12 @@ const opt = (name: string) => {
 };
 const network = (opt('--network') ?? 'local') as 'local' | 'sepolia';
 const dryRun = flag('--dry-run');
-if (!step || !['accounts', 'configure', 'demo'].includes(step)) {
-  throw new Error('usage: npx tsx setup.ts <accounts|configure|demo> [--network local|sepolia] [--dry-run]');
+if (!step || !['accounts', 'configure', 'queue', 'execute', 'demo'].includes(step)) {
+  throw new Error(
+    'usage: npx tsx setup.ts <accounts|configure|demo> [--network local|sepolia] [--dry-run]\n' +
+      '       npx tsx setup.ts queue --key <KEY> --value <v[,v2]> [--allow-bound-change] [--network ..] [--dry-run]\n' +
+      '       npx tsx setup.ts execute --id <N> [--network ..] [--dry-run]'
+  );
 }
 if (!['local', 'sepolia'].includes(network)) throw new Error(`unknown --network ${network}`);
 if (step === 'demo' && network !== 'local') throw new Error('demo runs only against the local fork');
@@ -180,9 +192,27 @@ const section = (t: string) => log(`\n${'='.repeat(78)}\n${t}\n${'='.repeat(78)}
 const same = (a: string, b: string) => a.toLowerCase() === b.toLowerCase();
 const readJson = <T>(p: string): T => JSON.parse(readFileSync(p, 'utf8')) as T;
 
+/** Env var wins; otherwise the public address from shared/addresses.json (addresses only, never keys). */
+function sharedAddress(name: string): string | undefined {
+  const a = readJson<{ accounts?: Record<string, unknown> & { signers?: Record<string, string> } }>(
+    join(CONTRACTS, '..', 'shared', 'addresses.json')
+  ).accounts;
+  const map: Record<string, unknown> = {
+    OWNER_ADDRESS: a?.owner,
+    GUARDIAN_ADDRESS: a?.guardian,
+    RECOVERY_ADDRESS: a?.recovery,
+    RISK_ADDRESS: a?.risk,
+    RELAYER_ADDRESS: a?.relayer,
+    ALPHA_SIGNER: a?.signers?.alpha,
+    GAMMA_SIGNER: a?.signers?.gamma,
+    DELTA_SIGNER: a?.signers?.delta,
+  };
+  return typeof map[name] === 'string' ? (map[name] as string) : undefined;
+}
+
 function requireAddress(name: string): Address {
-  const v = process.env[name]?.trim();
-  if (!v || !/^0x[0-9a-fA-F]{40}$/.test(v)) throw new Error(`${name} must be set to an address (no keys here)`);
+  const v = (process.env[name]?.trim() || sharedAddress(name))?.trim();
+  if (!v || !/^0x[0-9a-fA-F]{40}$/.test(v)) throw new Error(`${name} must be set to an address (env or shared/addresses.json; no keys here)`);
   return v as Address;
 }
 
@@ -302,10 +332,12 @@ async function makeCtx(): Promise<Ctx> {
   };
   const ctx: Ctx = { chain, client, blox, roles, signerWallets: {} };
   if (!dryRun) {
-    const owner = await keystoreAccount('owner');
-    if (!same(owner.address, roles.owner)) throw new Error(`keystore "owner" is ${owner.address}, expected ${roles.owner}`);
-    ctx.ownerWallet = wallet(owner);
-    if (step === 'configure') {
+    if (step !== 'execute') {
+      const owner = await keystoreAccount('owner');
+      if (!same(owner.address, roles.owner)) throw new Error(`keystore "owner" is ${owner.address}, expected ${roles.owner}`);
+      ctx.ownerWallet = wallet(owner);
+    }
+    if (step === 'configure' || step === 'queue' || step === 'execute') {
       const guardian = await keystoreAccount('guardian');
       if (!same(guardian.address, roles.guardian)) {
         throw new Error(`keystore "guardian" is ${guardian.address}, expected GUARDIAN_ADDRESS ${roles.guardian}`);
@@ -939,6 +971,140 @@ async function stepDemo(ctx: Ctx): Promise<void> {
   if (leaked !== 0n) throw new Error('attacker balance is not 0');
 }
 
+// ============ queue / execute: Config's own time-lock ============
+
+const CONFIG_ABI = parseAbi([
+  'function queueChange(bytes32 key, bytes data) returns (uint256 id)',
+  'function executeChange(uint256 id)',
+  'function pendingChanges() view returns (uint256[])',
+  'function changes(uint256) view returns (bytes32 key, bytes data, uint64 eta)',
+  'function bound() view returns (uint256 b, bool criticalChangePending)',
+  'function holdPeriod() view returns (uint256)',
+  'function cFleet() view returns (uint256)',
+  'function sMaxBps() view returns (uint256)',
+  'function t1() view returns (uint256)',
+  'function t2() view returns (uint256)',
+  'function twapWindow() view returns (uint32)',
+  'event RuleChangeQueued(uint256 indexed id, bytes32 indexed key, bytes oldData, bytes newData, uint256 eta)',
+]);
+
+/** Keys this script can queue: scalar rules only. Address/role/pair/trader changes are deliberately not offered. */
+const QUEUE_KEYS: Record<string, { params: string; read: (c: Ctx, cfg: Address) => Promise<string> }> = {
+  HOLD_PERIOD: { params: 'uint256', read: (c, a) => rd(c, a, 'holdPeriod') },
+  C_FLEET: { params: 'uint256', read: (c, a) => rd(c, a, 'cFleet') },
+  S_MAX_BPS: { params: 'uint256', read: (c, a) => rd(c, a, 'sMaxBps') },
+  TWAP_WINDOW: { params: 'uint32', read: (c, a) => rd(c, a, 'twapWindow') },
+  THRESHOLDS: { params: 'uint256, uint256', read: async (c, a) => `${await rd(c, a, 't1')},${await rd(c, a, 't2')}` },
+};
+async function rd(c: Ctx, address: Address, fn: 'holdPeriod' | 'cFleet' | 'sMaxBps' | 'twapWindow' | 't1' | 't2'): Promise<string> {
+  return String(await c.client.readContract({ address, abi: CONFIG_ABI, functionName: fn }));
+}
+const keyBytes32 = (k: string): Hex => `0x${Buffer.from(k, 'utf8').toString('hex').padEnd(64, '0')}` as Hex;
+const istOf = (unix: number | bigint) =>
+  new Date(Number(unix) * 1000).toLocaleString('en-GB', { timeZone: 'Asia/Kolkata', hour12: false }) + ' IST';
+
+async function stepQueue(ctx: Ctx): Promise<void> {
+  const d = loadDeployments();
+  const cfg = d.core.config;
+  const key = opt('--key');
+  const value = opt('--value');
+  if (!key || !(key in QUEUE_KEYS)) throw new Error(`--key must be one of ${Object.keys(QUEUE_KEYS).join(', ')}`);
+  if (!value) throw new Error('--value is required (comma-separated for THRESHOLDS)');
+  const def = QUEUE_KEYS[key]!;
+  const parts = value.split(',').map((v) => v.trim());
+  const abiParams = parseAbiParameters(def.params);
+  if (parts.length !== abiParams.length) throw new Error(`${key} takes ${abiParams.length} value(s)`);
+  const args = parts.map((v, i) => (abiParams[i]!.type === 'uint32' ? Number(v) : BigInt(v)));
+  const data = encodeAbiParameters(abiParams, args as never);
+  const keyHex = keyBytes32(key);
+
+  section(`Queue ${key} on Config ${cfg}`);
+  const [b0, pending, block] = await Promise.all([
+    ctx.client.readContract({ address: cfg, abi: CONFIG_ABI, functionName: 'bound' }),
+    ctx.client.readContract({ address: cfg, abi: CONFIG_ABI, functionName: 'pendingChanges' }),
+    ctx.client.getBlock(),
+  ]);
+  const eta = block.timestamp + 86400n;
+  log(`current ${key}        ${await def.read(ctx, cfg)}`);
+  log(`proposed ${key}       ${value}`);
+  log(`bound() now           ${b0[0]}  (critical change pending: ${b0[1]})`);
+  log(`pending changes       [${pending.join(', ')}]`);
+  log(`signer / submitter    owner ${ctx.roles.owner} signs, guardian ${ctx.roles.guardian} submits, as ${d.accounts.treasury}`);
+  log(`executable at         ~${istOf(eta)} (queue time + 24h); expires 7 days later`);
+
+  // Validate exactly as Config will: simulate queueChange as the treasury account (Config.owner()).
+  const sim = await ctx.client.simulateContract({ address: cfg, abi: CONFIG_ABI, functionName: 'queueChange', args: [keyHex, data], account: d.accounts.treasury });
+  log(`simulation            OK, would get id ${sim.result}`);
+  if (key === 'C_FLEET' || key === 'S_MAX_BPS') {
+    const cur = BigInt(await def.read(ctx, cfg));
+    if (BigInt(parts[0]!) > cur && !flag('--allow-bound-change')) {
+      throw new Error(`${key} increase would raise bound(); pass --allow-bound-change to queue it anyway (live demo only)`);
+    }
+  }
+  // Inner gas = 2x the estimate as the treasury account (min 500k); the 300k used for approvals ran out of gas here.
+  const est = await ctx.client.estimateContractGas({ address: cfg, abi: CONFIG_ABI, functionName: 'queueChange', args: [keyHex, data], account: d.accounts.treasury });
+  const innerGas = est * 2n > INNER_GAS_QUEUE_MIN ? est * 2n : INNER_GAS_QUEUE_MIN;
+  log(`inner gas             estimate ${est}, using ${innerGas}`);
+  const gas = [innerGas + CALL_OVERHEAD];
+  await gasGate(ctx, 'queue: owner signs, guardian submits', gas);
+  if (dryRun) return log('\ndry run: nothing sent');
+
+  const hash = await sendExecution(
+    ctx,
+    {
+      account: d.accounts.treasury,
+      signer: ctx.ownerWallet!,
+      handlerSelector: SEL.handler,
+      target: cfg,
+      operationType: opType(OP_NAME.queue),
+      executionSelector: SEL.queue,
+      executionParams: encodeAbiParameters(parseAbiParameters('bytes32, bytes'), [keyHex, data]),
+      innerGas,
+    },
+    ctx.guardianWallet!
+  );
+  log(`queued  tx ${hash}`);
+  const [b1, after] = await Promise.all([
+    ctx.client.readContract({ address: cfg, abi: CONFIG_ABI, functionName: 'bound' }),
+    ctx.client.readContract({ address: cfg, abi: CONFIG_ABI, functionName: 'pendingChanges' }),
+  ]);
+  const id = after.find((x) => !pending.includes(x));
+  const ch = id === undefined ? undefined : await ctx.client.readContract({ address: cfg, abi: CONFIG_ABI, functionName: 'changes', args: [id] });
+  log(`change id ${id}   eta ${ch ? `${ch[2]} = ${istOf(ch[2])}` : '?'}`);
+  log(`bound() now ${b1[0]} (was ${b0[0]})`);
+  if (b1[0] !== b0[0] && !flag('--allow-bound-change')) log('WARNING: bound() moved. Cancel it: cast send <config> "cancelChange(uint256)" <id> --account guardian');
+}
+
+async function stepExecute(ctx: Ctx): Promise<void> {
+  const d = loadDeployments();
+  const cfg = d.core.config;
+  const idStr = opt('--id');
+  if (!idStr) throw new Error('--id is required');
+  const id = BigInt(idStr);
+  const [pending, block] = await Promise.all([
+    ctx.client.readContract({ address: cfg, abi: CONFIG_ABI, functionName: 'pendingChanges' }),
+    ctx.client.getBlock(),
+  ]);
+  if (!pending.includes(id)) throw new Error(`change ${id} is not pending (pending: [${pending.join(', ')}])`);
+  const [k, , eta] = await ctx.client.readContract({ address: cfg, abi: CONFIG_ABI, functionName: 'changes', args: [id] });
+  section(`Execute change ${id} (${Buffer.from(k.slice(2), 'hex').toString('utf8').replace(/\0+$/, '')})`);
+  log(`eta ${eta} = ${istOf(eta)}   chain time ${istOf(block.timestamp)}`);
+  if (block.timestamp < eta) {
+    log(`TOO EARLY: ${eta - block.timestamp}s left. Nothing to send.`);
+    if (!dryRun) throw new Error('too early');
+    return;
+  }
+  if (block.timestamp > eta + 7n * 86400n) throw new Error('change expired');
+  await ctx.client.simulateContract({ address: cfg, abi: CONFIG_ABI, functionName: 'executeChange', args: [id], account: ctx.roles.guardian });
+  log('simulation OK');
+  await gasGate(ctx, 'execute: guardian sends (anyone may call)', [300_000n]);
+  if (dryRun) return log('\ndry run: nothing sent');
+  const hash = await ctx.guardianWallet!.writeContract({ address: cfg, abi: CONFIG_ABI, functionName: 'executeChange', args: [id], chain: ctx.chain, account: ctx.guardianWallet!.account! });
+  const rc = await ctx.client.waitForTransactionReceipt({ hash });
+  if (rc.status !== 'success') throw new Error(`executeChange reverted: ${hash}`);
+  log(`executed tx ${hash}`);
+}
+
 // ============ main ============
 
 const ctx = await makeCtx();
@@ -947,4 +1113,6 @@ log(`owner ${ctx.roles.owner}  guardian ${ctx.roles.guardian}  relayer ${ctx.rol
 log(`deployments dir ${DEPLOYMENTS}`);
 if (step === 'accounts') await stepAccounts(ctx);
 else if (step === 'configure') await stepConfigure(ctx);
+else if (step === 'queue') await stepQueue(ctx);
+else if (step === 'execute') await stepExecute(ctx);
 else await stepDemo(ctx);
