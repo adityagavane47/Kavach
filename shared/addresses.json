@@ -44,5 +44,37 @@
     "registerTx": "0x8422d3f3e11db9033c7ddef2283dc8351ba5c86c78c114935eb4a5b98a6a6d46",
     "registerBlock": 12264617,
     "durationSeconds": 31536000
+  },
+  "kavach": {
+    "config": "0x3d10c02A7135593763709e6ac4c804f4dff1f9fC",
+    "fleetCap": "0x22F1D957B988B27C3A80a5095a082A3e5f037b79",
+    "router": "0x634409A80A61D2C8B844465F8a457a0Cc4cC16a7"
+  },
+  "accounts": {
+    "treasury": "0x65778B069E499E21F3a909F9503708C3C1a4d567",
+    "alpha": "0xf6bBAafB7638F5E6925AB4fe87582Eb0F939e320",
+    "gamma": "0x4134ab071d08a72470c3A2C33Bf44B1b637018D1",
+    "delta": "0xc68F5bF4B5fBFe33b4d15aF080460eDa82fAf9Cb",
+    "guardian": "0x4E75aFA9B139EE72bCad2BEB045c5E8e9f7E92CD",
+    "risk": "0xbeCd889Bca7F0d71B5ff0fc4762d06574D7f191C",
+    "owner": "0x27421ab996d5d3c4352522499159cc7ed680df71",
+    "recovery": "0x5a56db58FC8e85898Ebb9Bfb1e3fC73725770Aa9",
+    "relayer": "0x74DfaE385c32fC5A72565E3514e2F6390AF2799F",
+    "signers": {
+      "alpha": "0x1E39b25b182038e021921e990a94Ac51c6823F9B",
+      "gamma": "0x4801F210D69331FBB0065971713ecA6A316cC9E1",
+      "delta": "0x2fA15b09D5aB7b72C99d6bde91D67d8c45BFA18c"
+    },
+    "bloxchain": {
+      "factory": "0xd0B7fb73518a6F02A06213c909EcB9F410C48Da8",
+      "implementation": "0xcD82b509a099B69e612eBC8c20bBe9f900b17402",
+      "timeLockPeriodSec": 86400,
+      "indexes": {
+        "treasury": 0,
+        "alpha": 1,
+        "gamma": 2,
+        "delta": 3
+      }
+    }
   }
 }
