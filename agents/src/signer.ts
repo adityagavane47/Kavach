@@ -71,15 +71,53 @@ const PK_VAR: Record<KeyRole, string> = {
   relayer: 'RELAYER_PK',
 };
 
+/** A signed relayer submission. Signing sends nothing. */
+export interface SignedMeta {
+  account: Address;
+  metaTx: MetaTransaction;
+  gc: InstanceType<typeof GuardController>;
+  relayerAddr: Hex;
+  gas: bigint;
+}
+
+/**
+ * Chain-touching side effects of the attack/inject path, injectable so tests can spy on the sender.
+ * `send` is the ONLY place that submits a meta-tx: the SDK's requestAndApproveExecution is a SEND, and its
+ * simulationMode only adds an eth_call pre-flight before broadcasting, so it must never be used to "simulate".
+ */
+export interface MetaIO {
+  sign(name: TraderName, call: RawCall): Promise<SignedMeta>;
+  /** Pure eth_call (viem simulateContract). MUST NOT send. */
+  ethCall(s: SignedMeta): Promise<void>;
+  /** Submits via the SDK. `strict` adds a pre-flight but still broadcasts if it passes. */
+  send(s: SignedMeta, mode: 'strict' | 'skip'): Promise<{ hash: Hex }>;
+}
+
 export class Signer {
   private readonly client;
+  private readonly io: MetaIO;
   private readonly wallets = new Map<KeyRole, WalletClient>();
 
   constructor(
     private readonly cfg: KavachConfig,
-    private readonly env: Record<string, string | undefined> = process.env
+    private readonly env: Record<string, string | undefined> = process.env,
+    io?: MetaIO
   ) {
     this.client = makeClient(cfg);
+    this.io = io ?? {
+      sign: (name, call) => this.signMeta(name, call),
+      ethCall: async (s) => {
+        await this.client.simulateContract({
+          address: s.account,
+          abi: (s.gc as unknown as { abi: never }).abi,
+          functionName: 'requestAndApproveExecution',
+          args: [s.metaTx],
+          account: s.relayerAddr,
+          gas: s.gas,
+        } as never);
+      },
+      send: (s, mode) => s.gc.requestAndApproveExecution(s.metaTx, { from: s.relayerAddr, gas: s.gas, simulationMode: mode }),
+    };
   }
 
   /** Address each key must have. */
@@ -137,7 +175,7 @@ export class Signer {
   }
 
   /**
-   * Demo/attack injection: have `name` sign an arbitrary call and the relayer submit it, with strict simulation so
+   * Demo/attack injection: have `name` sign an arbitrary call and the relayer submit it, with a strict pre-flight (this DOES broadcast if the pre-flight passes) so
    * the refusal surfaces as the chain's own revert. Only usable when DEMO_MODE=1.
    */
   async injectRaw(name: TraderName, call: RawCall): Promise<Hex> {
@@ -206,13 +244,13 @@ export class Signer {
     );
     const metaTx: MetaTransaction = await mts.signMetaTransactionWithWallet(unsigned);
     const gc = new GuardController(this.client, relayer, accountAddr, this.cfg.chain);
-    return { metaTx, gc, relayerAddr: relayer.account!.address, gas: innerGas + CALL_OVERHEAD };
+    return { account: accountAddr, metaTx, gc, relayerAddr: relayer.account!.address, gas: innerGas + CALL_OVERHEAD };
   }
 
   private async submitOne(name: TraderName, call: RawCall, mode: 'strict' | 'skip'): Promise<Hex> {
     const nonceBefore = await this.signerNonce(name);
-    const { metaTx, gc, relayerAddr, gas } = await this.signMeta(name, call);
-    const res = await gc.requestAndApproveExecution(metaTx, { from: relayerAddr, gas, simulationMode: mode });
+    const signed = await this.io.sign(name, call);
+    const res = await this.io.send(signed, mode);
     await this.client.waitForTransactionReceipt({ hash: res.hash });
     await waitForTransactionAndAssertInner(this.client, res.hash);
     await this.waitNonceAbove(name, nonceBefore);
@@ -221,22 +259,23 @@ export class Signer {
 
   /**
    * Attack-evidence path (agents/src/attack.ts). `name` signs `call`, the relayer submits it.
-   *  - mode 'simulate': strict eth_call only; returns the chain's own revert (`error`) or ok. Sends nothing.
+   *  - mode 'simulate': a pure viem eth_call (NOT the SDK send); returns the chain's own revert (`error`) or ok. Sends nothing.
    *  - mode 'send': broadcasts WITHOUT simulation and with an explicit gas limit so a revert lands on-chain; returns the
    *    hash and receipt status WITHOUT asserting success. The caller must have confirmed the simulation reverted first.
    * Keys stay inside this class; only the signed meta-tx leaves it.
    */
   async attackRaw(name: TraderName, call: RawCall, mode: 'simulate' | 'send'): Promise<{ hash?: Hex; status?: 'success' | 'reverted'; error?: unknown; blockNumber?: bigint }> {
-    const { metaTx, gc, relayerAddr, gas } = await this.signMeta(name, call);
+    if (mode !== 'simulate' && mode !== 'send') throw new Error(`attackRaw: unknown mode ${String(mode)}`); // fail closed
+    const signed = await this.io.sign(name, call);
     if (mode === 'simulate') {
       try {
-        await gc.requestAndApproveExecution(metaTx, { from: relayerAddr, gas, simulationMode: 'strict' });
+        await this.io.ethCall(signed); // eth_call only; never reaches io.send
         return {};
       } catch (error) {
         return { error };
       }
     }
-    const res = await gc.requestAndApproveExecution(metaTx, { from: relayerAddr, gas, simulationMode: 'skip' });
+    const res = await this.io.send(signed, 'skip');
     const r = await this.client.waitForTransactionReceipt({ hash: res.hash });
     return { hash: res.hash, status: r.status, blockNumber: r.blockNumber };
   }
