@@ -1,9 +1,10 @@
 import {
   createPublicClient,
-  formatUnits,
-  http,
-  hexToString,
   decodeAbiParameters,
+  decodeEventLog,
+  formatUnits,
+  hexToString,
+  http,
   type Abi,
   type Address,
   type Hex,
@@ -182,12 +183,17 @@ export function decodeRule(key: string, data: Hex): string {
 export const LOG_CHUNK = 2000n;
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
-export const isBeyondHeadError = (e: any) =>
-  e?.name === 'InvalidParamsRpcError' ||
-  e?.code === -32602 ||
-  /beyond current head|block range extends|after current head/i.test(
-    String(e?.details ?? e?.shortMessage ?? e?.message ?? e),
-  );
+export function isBeyondHeadError(e: any): boolean {
+  const walked = typeof e?.walk === 'function'
+    ? e.walk((x: any) => x?.name === 'InvalidParamsRpcError' || x?.code === -32602)
+    : null;
+  if (walked) return true;
+  if (e?.name === 'InvalidParamsRpcError' || e?.code === -32602 || e?.cause?.code === -32602) return true;
+  const msg = [e?.details, e?.shortMessage, e?.message, e?.cause?.details, e?.cause?.message]
+    .filter(Boolean)
+    .join(' ');
+  return /beyond current head|block range extends|after current head/i.test(msg);
+}
 
 const isRangeError = (e: any) =>
   !isBeyondHeadError(e) &&
@@ -201,21 +207,35 @@ const isRetryable = (e: any) =>
   ) ||
     e?.status === 429);
 
+export interface LogSource {
+  address: Address;
+  abi: Abi;
+}
+
+export interface DecodedLog {
+  address: Address;
+  blockNumber: bigint;
+  logIndex: number;
+  transactionHash: Hex;
+  eventName: string;
+  args: Record<string, any>;
+}
+
 /**
- * getContractEvents over [from, to] via the LOGS client. Halves the range on range errors and backs off
- * exponentially (with jitter) on 429s and timeouts.
+ * Combined eth_getLogs over [from, to] for an address array via `logsClient` (NEXT_PUBLIC_LOGS_RPC).
+ * Halves on range errors, backs off exponentially on 429/timeouts, and rethrows beyond-head errors immediately.
  */
-export async function getEventsRange(address: Address, abi: Abi, from: bigint, to: bigint): Promise<any[]> {
-  if (from > to) return [];
+async function getLogsCombined(addresses: Address[], from: bigint, to: bigint): Promise<any[]> {
+  if (from > to || addresses.length === 0) return [];
   let delay = 500;
   for (let attempt = 0; ; attempt++) {
     try {
-      return await logsClient.getContractEvents({ address, abi, fromBlock: from, toBlock: to });
+      return await logsClient.getLogs({ address: addresses, fromBlock: from, toBlock: to });
     } catch (err) {
       if (isBeyondHeadError(err)) throw err;
       if (to > from && isRangeError(err)) {
         const mid = from + (to - from) / 2n;
-        return [...(await getEventsRange(address, abi, from, mid)), ...(await getEventsRange(address, abi, mid + 1n, to))];
+        return [...(await getLogsCombined(addresses, from, mid)), ...(await getLogsCombined(addresses, mid + 1n, to))];
       }
       if (attempt >= 5 || !isRetryable(err)) throw err;
       await sleep(delay + Math.random() * 250);
@@ -224,8 +244,80 @@ export async function getEventsRange(address: Address, abi: Abi, from: bigint, t
   }
 }
 
+function decodeLogsForSources(rawLogs: any[], sources: readonly LogSource[]): DecodedLog[] {
+  const abiByAddr = new Map<string, Abi>(sources.map((s) => [s.address.toLowerCase(), s.abi]));
+  const out: DecodedLog[] = [];
+  for (const log of rawLogs) {
+    if (log.removed || log.blockNumber == null || !log.transactionHash) continue;
+    const abi = abiByAddr.get(String(log.address).toLowerCase());
+    if (!abi || !log.topics?.length) continue;
+    try {
+      const dec = decodeEventLog({ abi, data: log.data, topics: log.topics, strict: false }) as {
+        eventName: string;
+        args?: Record<string, any>;
+      };
+      out.push({
+        address: log.address,
+        blockNumber: BigInt(log.blockNumber),
+        logIndex: Number(log.logIndex ?? 0),
+        transactionHash: log.transactionHash,
+        eventName: dec.eventName,
+        args: dec.args ?? {},
+      });
+    } catch {
+      /* ignore logs not present in the contract ABI */
+    }
+  }
+  return out;
+}
+
 /**
  * Core deployment block: where the backfill starts. Not in shared/addresses.json (its pool.deployBlock is
  * the earlier token/pool deploy), so it is configurable.
  */
 export const CORE_DEPLOY_BLOCK = BigInt(process.env.NEXT_PUBLIC_CORE_DEPLOY_BLOCK || 12267375);
+
+/**
+ * Single shared eth_getLogs poller for ALL contracts (router, Config, FleetCap, etc.).
+ * - Gets head from `logsClient`, clamps `toBlock = head - 2n`, skips if `fromBlock > toBlock`
+ * - Queries all target addresses in ONE combined `getLogs` call per chunk
+ * - Treats beyond-head / InvalidParamsRpcError as a soft retry (no cursor advance, console.warn only)
+ */
+export async function pollContractLogs(opts: {
+  sources: readonly LogSource[];
+  cursor: { current: bigint | null };
+  startBlock?: bigint;
+  shouldStop?: () => boolean;
+  onChunk: (logs: DecodedLog[]) => Promise<void> | void;
+}): Promise<'ok' | 'soft_retry'> {
+  const { sources, cursor, startBlock = CORE_DEPLOY_BLOCK, shouldStop, onChunk } = opts;
+  const head = await logsClient.getBlockNumber();
+  const safeHead = head > 2n ? head - 2n : 0n;
+  let from = cursor.current == null ? startBlock : cursor.current + 1n;
+  if (from > safeHead) return 'ok';
+
+  const addresses = sources.map((s) => s.address);
+  while (from <= safeHead && !shouldStop?.()) {
+    const to = from + LOG_CHUNK - 1n > safeHead ? safeHead : from + LOG_CHUNK - 1n;
+    let rawLogs: any[];
+    try {
+      rawLogs = await getLogsCombined(addresses, from, to);
+    } catch (err) {
+      if (isBeyondHeadError(err)) {
+        console.warn('[kavach] eth_getLogs beyond current head, retrying next poll', {
+          from: String(from),
+          to: String(to),
+        });
+        return 'soft_retry';
+      }
+      throw err;
+    }
+    const decoded = decodeLogsForSources(rawLogs, sources).sort(
+      (x, y) => Number(x.blockNumber - y.blockNumber) || x.logIndex - y.logIndex,
+    );
+    await onChunk(decoded);
+    cursor.current = to;
+    from = to + 1n;
+  }
+  return 'ok';
+}

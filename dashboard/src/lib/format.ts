@@ -20,6 +20,32 @@ export function countdown(deadline: number, now: number | null): string {
   return `${String(Math.floor(d / 60)).padStart(2, '0')}:${String(d % 60).padStart(2, '0')}`;
 }
 
+/** Live countdown for multi-hour time-locks (e.g. "23h 01m 05s"), or "Executable now" once passed. */
+export function etaCountdown(eta: number, now: number | null): string {
+  if (now == null) return '--';
+  const d = eta - now;
+  if (d <= 0) return 'Executable now';
+  const h = Math.floor(d / 3600);
+  const m = Math.floor((d % 3600) / 60);
+  const s = d % 60;
+  if (h > 0) return `${h}h ${String(m).padStart(2, '0')}m ${String(s).padStart(2, '0')}s`;
+  if (m > 0) return `${m}m ${String(s).padStart(2, '0')}s`;
+  return `${s}s`;
+}
+
+export function formatIst(tsSec: number): string {
+  const parts = new Intl.DateTimeFormat('en-GB', {
+    timeZone: 'Asia/Kolkata',
+    day: 'numeric',
+    month: 'short',
+    hour: '2-digit',
+    minute: '2-digit',
+    hourCycle: 'h23',
+  }).formatToParts(new Date(tsSec * 1000));
+  const get = (t: Intl.DateTimeFormatPartTypes) => parts.find((p) => p.type === t)?.value ?? '';
+  return `${get('day')} ${get('month')}, ${get('hour')}:${get('minute')} IST`;
+}
+
 /** Palette only: Settled = executed, Oxblood = rejected, Ink = held (awaiting a human), Steel = frozen/fired/other. */
 export type Tone = 'settled' | 'ink' | 'oxblood' | 'steel';
 

@@ -6,7 +6,9 @@ import { useState } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
 import type { KavachEvent } from '@shared/events';
 import { ASSUMPTIONS, BOUND } from '@/lib/bound';
+import { etaCountdown, formatIst } from '@/lib/format';
 import { SPRING } from '@/lib/motion';
+import { useNow } from '@/lib/useKavachFeed';
 import { navigateWithTransition } from '@/lib/viewTransition';
 import type { LiveBound } from '@/lib/useLiveFeed';
 import { WalletButton } from './WalletButton';
@@ -14,16 +16,25 @@ import { PressButton } from './Press';
 
 type Queued = Extract<KavachEvent, { type: 'RuleChangeQueued' }>;
 
-const RISK_KEYS = ['ROUTER', 'TREASURY', 'GUARDIAN', 'OWNER'];
+const BOUND_KEYS = new Set(['C_FLEET', 'S_MAX_BPS', 'PAIR']);
 
 /** `live` is set on the Sepolia path (Config.bound() + FleetCap); absent in ?mock=1. */
 export function Header({ pendingRule, live, feedReconnecting }: { pendingRule?: Queued; live?: LiveBound; feedReconnecting?: boolean }) {
   const [open, setOpen] = useState(false);
+  const now = useNow();
   const amount = live ? (live.amount ?? '…') : BOUND.amount;
   const hours = live ? (live.windowHours ?? 24) : BOUND.windowHours;
-  const critical = !!live?.critical || (!!live && !!pendingRule && RISK_KEYS.includes(pendingRule.key));
+  const critical = live ? !!live.critical && !!pendingRule : !!pendingRule;
   const frac = live?.cap ? Math.min(1, Number((live.used ?? 0n) * 10000n / live.cap) / 10000) : 0;
   const router = useRouter();
+
+  const etaText = pendingRule
+    ? now != null && pendingRule.executableAt <= now
+      ? 'Executable now'
+      : now != null
+        ? `Executable in ${etaCountdown(pendingRule.executableAt, now)} (${formatIst(pendingRule.executableAt)})`
+        : `Executable at ${formatIst(pendingRule.executableAt)}`
+    : '';
   return (
     <header className="border-b border-steel px-6 py-6 sm:px-12 lg:pl-24 lg:pr-12">
       <div className="flex items-center justify-between gap-4">
@@ -42,12 +53,12 @@ export function Header({ pendingRule, live, feedReconnecting }: { pendingRule?: 
 
       {/* Bound panel. The border is always present (transparent) so nothing shifts when a warning appears. */}
       <div
-        className={`relative -mx-4 mt-8 max-w-3xl border-2 p-4 ${pendingRule ? 'border-oxblood' : 'border-transparent'}`}
-        role={pendingRule ? 'alert' : undefined}
+        className={`relative -mx-4 mt-8 max-w-3xl border-2 p-4 ${critical ? 'border-oxblood' : 'border-transparent'}`}
+        role={critical ? 'alert' : undefined}
       >
-        {/* one outward pulse when a rule change appears */}
+        {/* one outward pulse when a critical rule change appears */}
         <AnimatePresence>
-          {pendingRule && (
+          {pendingRule && critical && (
             <motion.span
               key={`${pendingRule.key}-${pendingRule.ts}`}
               aria-hidden
@@ -115,18 +126,35 @@ export function Header({ pendingRule, live, feedReconnecting }: { pendingRule?: 
           {pendingRule && (
             <motion.p
               key="rule-warning"
-              className="mt-3 text-oxblood"
+              role={critical ? undefined : 'status'}
+              className={
+                critical
+                  ? 'tnum mt-3 text-oxblood'
+                  : 'tnum mt-3 border-l-2 border-steel pl-3 text-ink'
+              }
               initial={{ opacity: 0, y: -16 }}
               animate={{ opacity: 1, y: 0 }}
               exit={{ opacity: 0, y: -16 }}
               transition={SPRING}
             >
-              A rule change is waiting in the time-lock: {pendingRule.key} from {pendingRule.oldValue} to {pendingRule.newValue}.
-              {!live
-                ? ' The bound above does not change unless it executes. The guardian can cancel it.'
-                : critical
-                  ? ' It would replace the router, treasury, owner or guardian, so the bound above only holds if the guardian cancels it before it executes.'
-                  : ' The bound above already assumes the worst case if it executes. The guardian can cancel it.'}
+              {!live ? (
+                <>
+                  A rule change is waiting in the time-lock: {pendingRule.key} from {pendingRule.oldValue} to {pendingRule.newValue}.
+                  {' '}The bound above does not change unless it executes. {etaText}. The guardian can cancel it.
+                </>
+              ) : critical ? (
+                <>
+                  A rule change is waiting in the time-lock: {pendingRule.key} {pendingRule.oldValue} → {pendingRule.newValue}.
+                  {' '}It would replace the router, treasury, owner or guardian, so the bound above only holds if the guardian cancels it before it executes.
+                  {' '}{etaText}. The guardian can cancel it.
+                </>
+              ) : (
+                <>
+                  Rule change in time-lock: {pendingRule.key} {pendingRule.oldValue} → {pendingRule.newValue}.
+                  {' '}{BOUND_KEYS.has(pendingRule.key) ? 'Already reflected in the loss bound above.' : "Doesn't affect the loss bound."}
+                  {' '}{etaText}. The guardian can cancel it.
+                </>
+              )}
             </motion.p>
           )}
         </AnimatePresence>

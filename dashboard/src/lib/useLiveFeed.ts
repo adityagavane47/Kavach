@@ -4,9 +4,9 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import type { Address, Hex } from 'viem';
 import type { AgentInfo, AgentName, KavachEvent } from '@shared/events';
 import {
-  CONFIG, CORE_DEPLOY_BLOCK, FLEET_CAP_ADDR, LOG_CHUNK, ROUTER, accountOf, bytes32Text, configAbi, decodeRule, fleetCapAbi,
-  fmtQuote, fmtToken, getEventsRange, getOp, isBeyondHeadError, logsClient, nameOf, publicClient, routerAbi, shortAddr, symbolOf,
-  type KnownName, type Op,
+  CONFIG, FLEET_CAP_ADDR, ROUTER, accountOf, bytes32Text, configAbi, decodeRule, fleetCapAbi,
+  fmtQuote, fmtToken, getOp, isBeyondHeadError, nameOf, pollContractLogs, publicClient, routerAbi, shortAddr, symbolOf,
+  type DecodedLog, type KnownName, type LogSource, type Op,
 } from './chain';
 import { loadEvidenceEvents } from './evidence';
 import {
@@ -50,6 +50,10 @@ export interface LiveBound {
 
 const POLL_MS = 6000;
 const QUEUE_SCAN = 60n; // most recent ops checked for the approval queue
+const LOG_SOURCES: readonly LogSource[] = [
+  { address: ROUTER, abi: routerAbi },
+  { address: CONFIG, abi: configAbi },
+];
 
 interface Entry { ev: KavachEvent; bn: bigint; li: number }
 
@@ -105,7 +109,7 @@ export function useLiveFeed() {
     };
     const agentOf = (a: string) => (nameOf(a) ?? shortAddr(a)) as AgentName; // unknown accounts show their address
 
-    async function toEvent(log: any): Promise<KavachEvent | null> {
+    async function toEvent(log: DecodedLog): Promise<KavachEvent | null> {
       const a = log.args ?? {};
       const bn: bigint = log.blockNumber;
       const base = { ts: await tsOf(bn), txHash: log.transactionHash as Hex };
@@ -178,34 +182,24 @@ export function useLiveFeed() {
     });
 
     async function pollEvents() {
-      const head = await logsClient.getBlockNumber();
-      const latest = head > 2n ? head - 2n : 0n;
-      let from = cursor.current == null ? CORE_DEPLOY_BLOCK : cursor.current + 1n;
-      if (from > latest) return;
-      // Backfill from the core deployment block in 2,000-block chunks, committing after each so a failure
-      // later in the range keeps what was already loaded and resumes from the failed chunk.
-      while (from <= latest && !stopped) {
-        const to = from + LOG_CHUNK - 1n > latest ? latest : from + LOG_CHUNK - 1n;
-        // Events come from BOTH contracts: trades from the router, fleet/rule events from Config.
-        const [r, c] = await Promise.all([
-          getEventsRange(ROUTER, routerAbi, from, to),
-          getEventsRange(CONFIG, configAbi, from, to),
-        ]);
-        const logs = [...r, ...c].sort((x, y) => Number(x.blockNumber - y.blockNumber) || x.logIndex - y.logIndex);
-        const added: Entry[] = [];
-        for (const log of logs) {
-          const ev = await toEvent(log);
-          if (ev) added.push({ ev, bn: log.blockNumber, li: log.logIndex });
-        }
-        cursor.current = to;
-        if (added.length) {
-          entries.current = [...entries.current, ...added]
-            .sort((x, y) => Number(x.bn - y.bn) || x.li - y.li)
-            .slice(-500);
-          if (!stopped) setLiveEvents(entries.current.map((e) => e.ev).reverse());
-        }
-        from = to + 1n;
-      }
+      return pollContractLogs({
+        sources: LOG_SOURCES,
+        cursor,
+        shouldStop: () => stopped,
+        onChunk: async (logs) => {
+          const added: Entry[] = [];
+          for (const log of logs) {
+            const ev = await toEvent(log);
+            if (ev) added.push({ ev, bn: log.blockNumber, li: log.logIndex });
+          }
+          if (added.length) {
+            entries.current = [...entries.current, ...added]
+              .sort((x, y) => Number(x.bn - y.bn) || x.li - y.li)
+              .slice(-500);
+            if (!stopped) setLiveEvents(entries.current.map((e) => e.ev).reverse());
+          }
+        },
+      });
     }
 
     async function readState() {
@@ -307,9 +301,18 @@ export function useLiveFeed() {
         const id = pending.reduce((m, x) => (x > m ? x : m));
         const [key, data, eta] = await rd<readonly [Hex, Hex, bigint]>(CONFIG, configAbi, 'changes', [id]);
         const k = bytes32Text(key);
+        const liveOld =
+          k === 'HOLD_PERIOD' ? `${holdPeriod}s`
+            : k === 'C_FLEET' ? `${fmtQuote(cFleet)} kUSDC`
+            : k === 'THRESHOLDS' ? `T1 ${fmtQuote(t1)}, T2 ${fmtQuote(t2)} kUSDC`
+            : k === 'S_MAX_BPS' ? `${Number(sMaxBps) / 100}%`
+            : k === 'TWAP_WINDOW' ? `${twapWindow}s`
+            : undefined;
         pr = {
           type: 'RuleChangeQueued', ts: queuedAt.current.get(id.toString()) ?? now, key: k,
-          oldValue: oldData.current.has(id.toString()) ? decodeRule(k, oldData.current.get(id.toString())!) : 'its current value',
+          oldValue: oldData.current.has(id.toString())
+            ? decodeRule(k, oldData.current.get(id.toString())!)
+            : (liveOld ?? 'its current value'),
           newValue: decodeRule(k, data), executableAt: Number(eta),
         };
       }
@@ -332,7 +335,9 @@ export function useLiveFeed() {
         if (!stopped) setBound((b) => (b.status === 'ok' ? b : { status: 'error' }));
       });
       const feed = feedBusy ? Promise.resolve() : (feedBusy = true, pollEvents()).then(
-        () => !stopped && setFeedReconnecting(false),
+        (res) => {
+          if (!stopped && res === 'ok') setFeedReconnecting(false);
+        },
         (err) => {
           if (isBeyondHeadError(err)) {
             console.warn('[kavach] log head behind, retrying next poll');
