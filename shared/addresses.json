@@ -38,12 +38,24 @@
     "name": "kavach.eth",
     "ethRegistrar": "0xf633e7fc17e2bbe0d0965d18ec1821dcb754a3d3",
     "ethRegistry": "0xd4ebcbbdf463c9c45784603db0ddd499bc44a8b4",
-    "resolver": "0xdc4a563d00f5c3012b699794eb9e13a561be386f",
-    "resolverKind": "PublicResolverV2 (temporary; switch to PermissionedResolver)",
+    "resolver": "0x6Cdad4Afd15417Dba60Ac0dac710423A4d2EfE60",
+    "resolverKind": "PermissionedResolver (per-agent instances; EAC-scoped kavach.status)",
     "paymentToken": "0x240b0316df57887dbbe58b586508b19e633a14aa",
     "registerTx": "0x8422d3f3e11db9033c7ddef2283dc8351ba5c86c78c114935eb4a5b98a6a6d46",
     "registerBlock": 12264617,
-    "durationSeconds": 31536000
+    "durationSeconds": 31536000,
+    "verifiableFactory": "0xda70306c98e97ece36f997a21368e53298572991",
+    "permissionedResolverImpl": "0x115eb53f0c60696633855f90b138178fb40b2b2c",
+    "userRegistry": "0x2DBEF4b0e7704f97dBC8388536fa2508ce5a9343",
+    "universalResolver": "0x24e1d8e068620b647ca097f961a61055f4f42d72",
+    "resolvers": {
+      "kavach": "0x6Cdad4Afd15417Dba60Ac0dac710423A4d2EfE60",
+      "treasury": "0x6Cdad4Afd15417Dba60Ac0dac710423A4d2EfE60",
+      "alpha": "0x9D71a26B8DF15A9A1cB73201EB96B3B3F87cFe89",
+      "gamma": "0xf2313a7DaFE0ab85CE1b382Df29176D7B86cDD22",
+      "risk": "0xEc64A0e31E2962c693C53B3001ee185A03535049",
+      "delta": "0xBF6C7D0243aD77F866215e04a9AD32394DcB07F2"
+    }
   },
   "kavach": {
     "config": "0x3d10c02A7135593763709e6ac4c804f4dff1f9fC",
