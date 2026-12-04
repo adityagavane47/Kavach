@@ -5,6 +5,7 @@
   "description": "Creates and configures Kavach's Bloxchain governed accounts (treasury, alpha, gamma, delta).",
   "scripts": {
     "setup": "tsx setup.ts",
+    "demo:stolen-admin": "tsx setup.ts stolen-admin --network sepolia",
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {

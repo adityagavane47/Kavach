@@ -46,7 +46,9 @@ import {
   createWalletClient,
   defineChain,
   encodeAbiParameters,
+  decodeFunctionResult,
   encodeFunctionData,
+  formatUnits,
   formatEther,
   formatGwei,
   http,
@@ -166,7 +168,7 @@ const SWAP_ROUTER_ABI = parseAbi([
 // ============ CLI ============
 
 const argv = process.argv.slice(2);
-const step = argv[0] as 'accounts' | 'configure' | 'queue' | 'queued' | 'execute' | 'demo' | undefined;
+const step = argv[0] as 'accounts' | 'configure' | 'queue' | 'queued' | 'execute' | 'demo' | 'stolen-admin' | undefined;
 const flag = (name: string) => argv.includes(name);
 const opt = (name: string) => {
   const i = argv.indexOf(name);
@@ -174,12 +176,13 @@ const opt = (name: string) => {
 };
 const network = (opt('--network') ?? 'local') as 'local' | 'sepolia';
 const dryRun = flag('--dry-run');
-if (!step || !['accounts', 'configure', 'queue', 'queued', 'execute', 'demo'].includes(step)) {
+if (!step || !['accounts', 'configure', 'queue', 'queued', 'execute', 'demo', 'stolen-admin'].includes(step)) {
   throw new Error(
     'usage: npx tsx setup.ts <accounts|configure|demo> [--network local|sepolia] [--dry-run]\n' +
       '       npx tsx setup.ts queue --key <KEY> --value <v[,v2]> [--allow-bound-change] [--network ..] [--dry-run]\n' +
       '       npx tsx setup.ts queued --tx <hash> [--network ..]   (read-only: id/eta of a queued change)\n' +
-      '       npx tsx setup.ts execute --id <N> [--network ..] [--dry-run]'
+      '       npx tsx setup.ts execute --id <N> [--network ..] [--dry-run]\n' +
+      '       npx tsx setup.ts stolen-admin --network sepolia [--dry-run] [--allow-bound-change]   (npm run demo:stolen-admin)'
   );
 }
 if (!['local', 'sepolia'].includes(network)) throw new Error(`unknown --network ${network}`);
@@ -339,7 +342,7 @@ async function makeCtx(): Promise<Ctx> {
       if (!same(owner.address, roles.owner)) throw new Error(`keystore "owner" is ${owner.address}, expected ${roles.owner}`);
       ctx.ownerWallet = wallet(owner);
     }
-    if (step === 'configure' || step === 'queue' || step === 'execute') {
+    if (step === 'configure' || step === 'queue' || step === 'execute' || step === 'stolen-admin') {
       const guardian = await keystoreAccount('guardian');
       if (!same(guardian.address, roles.guardian)) {
         throw new Error(`keystore "guardian" is ${guardian.address}, expected GUARDIAN_ADDRESS ${roles.guardian}`);
@@ -385,7 +388,7 @@ interface NewMetaTx {
   value?: bigint;
 }
 
-async function signMetaTx(ctx: Ctx, m: NewMetaTx): Promise<MetaTransaction> {
+async function signMetaTx(ctx: Ctx, m: NewMetaTx, placeholderSig = false): Promise<MetaTransaction> {
   const signerAddress = m.signer.account!.address;
   const base = new GuardController(ctx.client, undefined, m.account, ctx.chain);
   const params = await base.createMetaTxParams(
@@ -409,6 +412,8 @@ async function signMetaTx(ctx: Ctx, m: NewMetaTx): Promise<MetaTransaction> {
     },
     params
   );
+  // placeholderSig: dry runs hold no key. The unsigned meta-tx gets a dummy signature and is only ever eth_called.
+  if (placeholderSig) return { ...unsigned, signature: `0x${'11'.repeat(65)}` as Hex } as MetaTransaction;
   return signer.signMetaTransactionWithWallet(unsigned);
 }
 
@@ -1131,6 +1136,144 @@ async function stepExecute(ctx: Ctx): Promise<void> {
   log(`executed tx ${hash}`);
 }
 
+// ============ stolen-admin demo: a stolen owner key alone cannot move rules; the proper two-person flow can, visibly ============
+
+const DEMO_CONFIG_ABI = parseAbi([
+  'function queueChange(bytes32 key, bytes data) returns (uint256 id)',
+  'function cancelChange(uint256 id)',
+  'function nextChangeId() view returns (uint256)',
+  'function bound() view returns (uint256 b, bool criticalChangePending)',
+  'function cFleet() view returns (uint256)',
+  'function pendingChanges() view returns (uint256[])',
+]);
+const STOLEN_C_FLEET = 1_000_000n * 10n ** 6n; // 1,000,000 kUSDC
+const kusdc = (v: bigint) => `${formatUnits(v, 6)} kUSDC`;
+const CONFIG_ERRORS = parseAbi(['error NotOwner()', 'error NotGuardian()', 'error NotOwnerOrGuardian()', 'error NotAuthorized()']);
+const revertName = (e: unknown): string => {
+  const raw = (e as { data?: Hex; cause?: { data?: Hex } }).data ?? (e as { cause?: { data?: Hex } }).cause?.data;
+  const hex = /0x[0-9a-fA-F]{8,}/.exec(String((e as Error).message ?? ''))?.[0] ?? raw;
+  const known = hex ? CONFIG_ERRORS.find((er) => toFunctionSelector(`${er.name}()`) === hex.slice(0, 10).toLowerCase()) : undefined;
+  if (known) return known.name;
+  const x = explainError(e);
+  return x.errorName === 'Unknown' ? `Unknown (${x.message.split('\n')[0]})` : x.errorName;
+};
+
+async function stepStolenAdmin(ctx: Ctx): Promise<void> {
+  if (network !== 'sepolia') throw new Error('stolen-admin runs against Sepolia (use --dry-run for no sends)');
+  const d = loadDeployments();
+  const cfg = d.core.config;
+  const treasury = d.accounts.treasury;
+  const owner = ctx.roles.owner;
+  const guardian = ctx.roles.guardian;
+  const rpc = ctx.chain.rpcUrls.default.http[0]!;
+  const keyHex = keyBytes32('C_FLEET');
+  const data = encodeAbiParameters(parseAbiParameters('uint256'), [STOLEN_C_FLEET]);
+  const queueCall = encodeFunctionData({ abi: DEMO_CONFIG_ABI, functionName: 'queueChange', args: [keyHex, data] });
+  const gcAbi = (new GuardController(ctx.client, undefined, treasury, ctx.chain) as unknown as { abi: never }).abi;
+
+  const [b0, cFleet0, nextId] = await Promise.all([
+    ctx.client.readContract({ address: cfg, abi: DEMO_CONFIG_ABI, functionName: 'bound' }),
+    ctx.client.readContract({ address: cfg, abi: DEMO_CONFIG_ABI, functionName: 'cFleet' }),
+    ctx.client.readContract({ address: cfg, abi: DEMO_CONFIG_ABI, functionName: 'nextChangeId' }),
+  ]);
+  const expectedAfter = (b0[0] * STOLEN_C_FLEET + cFleet0 - 1n) / cFleet0; // bound() is linear in C_FLEET
+  section('Stolen-admin demo: attacker queues C_FLEET = 1,000,000 kUSDC');
+  log(`Config                ${cfg}`);
+  log(`treasury account      ${treasury}  (Config.owner)`);
+  log(`owner EOA (stolen)    ${owner}      guardian ${guardian}`);
+  log(`C_FLEET now           ${kusdc(cFleet0)}   bound() now ${kusdc(b0[0])}   nextChangeId ${nextId}`);
+  log(`expected bound() with the change pending: ${kusdc(expectedAfter)}  (= bound x ${STOLEN_C_FLEET / cFleet0}; bound() takes the larger pending C_FLEET)`);
+  log(`expected after guardian cancelChange:     ${kusdc(b0[0])}`);
+
+  const est = await ctx.client.estimateContractGas({ address: cfg, abi: DEMO_CONFIG_ABI, functionName: 'queueChange', args: [keyHex, data], account: treasury });
+  const innerGas = est * 2n > INNER_GAS_QUEUE_MIN ? est * 2n : INNER_GAS_QUEUE_MIN;
+  const payload: NewMetaTx = {
+    account: treasury,
+    signer: ctx.ownerWallet ?? (createWalletClient({ account: owner, chain: ctx.chain, transport: http(rpc) }) as WalletClient),
+    handlerSelector: SEL.handler,
+    target: cfg,
+    operationType: opType(OP_NAME.queue),
+    executionSelector: SEL.queue,
+    executionParams: encodeAbiParameters(parseAbiParameters('bytes32, bytes'), [keyHex, data]),
+    innerGas,
+  };
+  const gas = innerGas + CALL_OVERHEAD;
+
+  // ---------- Beat A: the thief holds ONLY the owner key and submits the meta-tx himself ----------
+  section('Beat A: owner key alone (no guardian)');
+  if (dryRun) log('dry run: no key is loaded; the meta-tx carries a PLACEHOLDER signature and is only eth_called.\n  The revert below comes from the submitter permission check (EngineBlox.requestAndApprove checks msg.sender BEFORE verifying the signature),\n  so it does not depend on the signature.');
+  const metaTx = await signMetaTx(ctx, payload, dryRun);
+  // A1: owner EOA calls Config.queueChange directly. Config.owner is the treasury ACCOUNT, not the EOA.
+  let a1: string;
+  try {
+    await ctx.client.simulateContract({ address: cfg, abi: DEMO_CONFIG_ABI, functionName: 'queueChange', args: [keyHex, data], account: owner });
+    a1 = 'DID NOT REVERT';
+  } catch (e) { a1 = revertName(e); }
+  log(`A1 owner EOA -> Config.queueChange directly        eth_call: ${a1}`);
+  // A2: owner EOA submits its own meta-tx on the treasury account. Owner may SIGN only; submitting needs BROADCASTER.
+  let a2: string | undefined;
+  let a2Err: unknown;
+  try {
+    await ctx.client.simulateContract({ address: treasury, abi: gcAbi, functionName: 'requestAndApproveExecution', args: [metaTx], account: owner, gas } as never);
+  } catch (e) { a2 = revertName(e); a2Err = e; }
+  log(`A2 owner EOA submits its own signed meta-tx        eth_call: ${a2 ?? 'DID NOT REVERT'}`);
+  if (a2 === undefined) {
+    throw new Error(`GUARDRAIL BYPASS: refusing to send. The owner key alone could queue C_FLEET=${STOLEN_C_FLEET} on ${treasury} (simulation passed).`);
+  }
+  if (dryRun) {
+    log('A2 would be broadcast (explicit gas ' + gas + ') only because the simulation reverted, so the refusal is recorded on-chain.');
+  } else {
+    await gasGate(ctx, 'Beat A: owner submits its own meta-tx (expected to revert on-chain)', [gas]);
+    const hash = await ctx.ownerWallet!.writeContract({ address: treasury, abi: gcAbi, functionName: 'requestAndApproveExecution', args: [metaTx], gas, chain: ctx.chain, account: ctx.ownerWallet!.account! } as never);
+    const rc = await ctx.client.waitForTransactionReceipt({ hash });
+    log(`A2 broadcast tx ${hash}  status ${rc.status} (expected "reverted")   reason ${revertName(a2Err)}`);
+    if (rc.status === 'success') throw new Error('GUARDRAIL BYPASS: the owner-only submission SUCCEEDED on-chain');
+  }
+  log('RESULT A: owner key alone cannot queue the change. bound() unchanged.');
+
+  // ---------- Beat B: the proper two-person flow ----------
+  section('Beat B: owner signs, guardian submits (--allow-bound-change)');
+  if (dryRun) {
+    // eth_simulateV1: queue (as the treasury account), read bound, guardian cancel, read bound. Nothing is persisted.
+    const calls = [
+      { from: treasury, to: cfg, data: queueCall },
+      { to: cfg, data: encodeFunctionData({ abi: DEMO_CONFIG_ABI, functionName: 'bound' }) },
+      { from: guardian, to: cfg, data: encodeFunctionData({ abi: DEMO_CONFIG_ABI, functionName: 'cancelChange', args: [nextId] }) },
+      { to: cfg, data: encodeFunctionData({ abi: DEMO_CONFIG_ABI, functionName: 'bound' }) },
+    ];
+    const out = (await ctx.client.request({ method: 'eth_simulateV1', params: [{ blockStateCalls: [{ calls }], validation: false }, 'latest'] } as never)) as { calls: { status: string; returnData: Hex; error?: { message: string } }[] }[];
+    const r = out[0]!.calls;
+    const bad = r.findIndex((c) => c.status !== '0x1');
+    if (bad >= 0) throw new Error(`simulation call ${bad} failed: ${r[bad]!.error?.message ?? r[bad]!.returnData}`);
+    const dec = (c: { returnData: Hex }) => decodeFunctionResult({ abi: DEMO_CONFIG_ABI, functionName: 'bound', data: c.returnData })[0];
+    const [bq, bc] = [dec(r[1]!), dec(r[3]!)];
+    log(`bound() before        ${kusdc(b0[0])}`);
+    log(`queueChange simulated as treasury: id ${nextId}   (the Bloxchain wrapper, owner-signed + guardian-submitted, is the same path setup.ts queue used for change 1)`);
+    log(`bound() with it pending ${kusdc(bq)}   ${bq === expectedAfter ? 'matches expected' : `MISMATCH vs expected ${kusdc(expectedAfter)}`}`);
+    log(`guardian cancelChange(${nextId}) simulated: ok`);
+    log(`bound() after cancel  ${kusdc(bc)}   ${bc === b0[0] ? 'back to the original' : 'MISMATCH'}`);
+    log(`gas (live): queue meta-tx ${gas}, cancel ~100k, plus Beat A revert ${gas}`);
+    log('\ndry run: nothing sent');
+    return;
+  }
+  if (!flag('--allow-bound-change')) throw new Error('Beat B raises bound() on purpose: pass --allow-bound-change');
+  await gasGate(ctx, 'Beat B: queue (owner signs, guardian submits) + guardian cancelChange', [gas, 300_000n]);
+  const pending = await ctx.client.readContract({ address: cfg, abi: DEMO_CONFIG_ABI, functionName: 'pendingChanges' });
+  const hash = await sendExecution(ctx, payload, ctx.guardianWallet!); // 'strict' = eth_call pre-flight THEN send: this send is intended
+  const q = await queuedFromTx(ctx, cfg, hash, pending);
+  if (!q) throw new Error(`could not find the queued change id; run setup.ts queued --tx ${hash}`);
+  const b1 = await ctx.client.readContract({ address: cfg, abi: DEMO_CONFIG_ABI, functionName: 'bound', blockNumber: q.block });
+  log(`queued tx ${hash}   change id ${q.id}   eta ${istOf(q.eta)}`);
+  log(`bound() ${kusdc(b0[0])} -> ${kusdc(b1[0])} (critical change pending: ${b1[1]})`);
+  await ctx.client.simulateContract({ address: cfg, abi: DEMO_CONFIG_ABI, functionName: 'cancelChange', args: [q.id], account: guardian });
+  const ch = await ctx.guardianWallet!.writeContract({ address: cfg, abi: DEMO_CONFIG_ABI, functionName: 'cancelChange', args: [q.id], chain: ctx.chain, account: ctx.guardianWallet!.account! });
+  const crc = await ctx.client.waitForTransactionReceipt({ hash: ch });
+  if (crc.status !== 'success') throw new Error(`cancelChange reverted: ${ch}`);
+  const b2 = await ctx.client.readContract({ address: cfg, abi: DEMO_CONFIG_ABI, functionName: 'bound', blockNumber: crc.blockNumber });
+  log(`guardian cancelChange(${q.id}) tx ${ch}`);
+  log(`bound() ${kusdc(b1[0])} -> ${kusdc(b2[0])}   ${b2[0] === b0[0] ? 'B unchanged' : 'WARNING: bound did not return'}`);
+}
+
 // ============ main ============
 
 const ctx = await makeCtx();
@@ -1142,4 +1285,5 @@ else if (step === 'configure') await stepConfigure(ctx);
 else if (step === 'queue') await stepQueue(ctx);
 else if (step === 'queued') await stepQueued(ctx);
 else if (step === 'execute') await stepExecute(ctx);
+else if (step === 'stolen-admin') await stepStolenAdmin(ctx);
 else await stepDemo(ctx);
