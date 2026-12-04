@@ -38,6 +38,33 @@ const PROPOSE_OPERATION_TYPE: Hex = keccak256(stringToHex('KAVACH_PROPOSE'));
 const PROPOSE_SELECTOR = toFunctionSelector('propose((address,address,uint24,uint256,uint256))');
 const HANDLER_SELECTOR = GC_SEL.REQUEST_AND_APPROVE_EXECUTION_SELECTOR as Hex;
 
+/** A signed meta-tx plus what is needed to submit it. Signing sends nothing. */
+export interface Signed {
+  metaTx: MetaTransaction;
+  gc: InstanceType<typeof GuardController>;
+  relayerAddr: Hex;
+  gas: bigint;
+}
+
+/** Raised when a send is attempted while dry-run is in force (or not explicitly disabled). */
+export class SendBlockedError extends Error {}
+
+/** True when the operator forced dry-run for the whole process. Read at call time, never cached. */
+export const envDryRun = (): boolean => process.env.KAVACH_MCP_DRY_RUN === '1';
+
+/**
+ * Everything that touches the chain on the write path. Production uses SdkIO; tests inject a spy.
+ * `broadcast` is the ONLY function in mcp/ allowed to submit a transaction.
+ */
+export interface SignerIO {
+  hasKeys(): boolean;
+  sign(trade: Trade): Promise<Signed>;
+  /** Pure eth_call of the relayer submission. MUST NOT send. */
+  ethCall(s: Signed): Promise<void>;
+  /** Submits the signed meta-tx and waits for it. The only sender. */
+  broadcast(s: Signed): Promise<Hex>;
+}
+
 export interface Trade {
   tokenIn: Hex;
   tokenOut: Hex;
@@ -63,7 +90,7 @@ export function scrub(text: string): string {
   return out;
 }
 
-export class DeltaSigner {
+class SdkIO implements SignerIO {
   private readonly wallets = new Map<Role, WalletClient>();
 
   private wallet(role: Role): WalletClient {
@@ -82,15 +109,13 @@ export class DeltaSigner {
     return w;
   }
 
-  /** True when both keys are present (nothing is validated or revealed). */
   hasKeys(): boolean {
     return Boolean(process.env[PK_VAR.delta] && process.env[PK_VAR.relayer]);
   }
 
   private async signerNonce(): Promise<bigint> {
     const gc = new GuardController(publicClient, undefined, addresses.accounts.delta as Hex, chain);
-    const s = DELTA_SIGNER;
-    return gc.getSignerNonce(s, s); // readAs = the signer: the account only answers role holders
+    return gc.getSignerNonce(DELTA_SIGNER, DELTA_SIGNER); // readAs = the signer: the account only answers role holders
   }
 
   private async waitNonceAbove(before: bigint, timeoutMs = 60_000): Promise<void> {
@@ -104,8 +129,7 @@ export class DeltaSigner {
     }
   }
 
-  /** Sign propose(trade) as delta. Does not send. */
-  private async sign(trade: Trade) {
+  async sign(trade: Trade): Promise<Signed> {
     const account = addresses.accounts.delta as Hex;
     const agent = this.wallet('delta');
     const relayer = this.wallet('relayer');
@@ -139,25 +163,58 @@ export class DeltaSigner {
     return { metaTx, gc, relayerAddr: relayer.account!.address, gas: INNER_GAS_PROPOSE + CALL_OVERHEAD };
   }
 
-  /** Sign + strict eth_call simulation of the relayer submission. Sends nothing. */
+  /**
+   * A real eth_call (viem simulateContract) of the submission. It deliberately does NOT go through the SDK's
+   * requestAndApproveExecution: that method is a SEND whose `simulationMode` is only a pre-flight, so 'strict'
+   * still broadcasts when the simulation passes.
+   */
+  async ethCall(s: Signed): Promise<void> {
+    await publicClient.simulateContract({
+      address: addresses.accounts.delta as Hex,
+      abi: (s.gc as unknown as { abi: never }).abi,
+      functionName: 'requestAndApproveExecution',
+      args: [s.metaTx],
+      account: s.relayerAddr,
+      gas: s.gas,
+    } as never);
+  }
+
+  async broadcast(s: Signed): Promise<Hex> {
+    const before = await this.signerNonce();
+    const res = await s.gc.requestAndApproveExecution(s.metaTx, { from: s.relayerAddr, gas: s.gas, simulationMode: 'skip' });
+    await publicClient.waitForTransactionReceipt({ hash: res.hash });
+    await waitForTransactionAndAssertInner(publicClient, res.hash);
+    await this.waitNonceAbove(before);
+    return res.hash;
+  }
+}
+
+export class DeltaSigner {
+  constructor(private readonly io: SignerIO = new SdkIO()) {}
+
+  hasKeys(): boolean {
+    return this.io.hasKeys();
+  }
+
+  /** Sign and eth_call the relayer submission. Cannot send: it never reaches io.broadcast. */
   async simulate(trade: Trade): Promise<{ ok: true } | { ok: false; error: string }> {
-    const { metaTx, gc, relayerAddr, gas } = await this.sign(trade);
+    const signed = await this.io.sign(trade);
     try {
-      await gc.requestAndApproveExecution(metaTx, { from: relayerAddr, gas, simulationMode: 'strict' });
+      await this.io.ethCall(signed);
       return { ok: true };
     } catch (e) {
       return { ok: false, error: scrub(String((e as { shortMessage?: string }).shortMessage ?? (e as Error).message)).slice(0, 300) };
     }
   }
 
-  /** Sign as delta, relayer submits. Returns the tx hash once the receipt and the inner call have succeeded. */
-  async propose(trade: Trade): Promise<Hex> {
-    const before = await this.signerNonce();
-    const { metaTx, gc, relayerAddr, gas } = await this.sign(trade);
-    const res = await gc.requestAndApproveExecution(metaTx, { from: relayerAddr, gas, simulationMode: 'skip' });
-    await publicClient.waitForTransactionReceipt({ hash: res.hash });
-    await waitForTransactionAndAssertInner(publicClient, res.hash);
-    await this.waitNonceAbove(before);
-    return res.hash;
+  /**
+   * Sign as delta, relayer submits. FAILS CLOSED: only an explicit `dryRun: false` with KAVACH_MCP_DRY_RUN unset
+   * reaches the sender. `true`, `undefined`, or anything else throws before anything is signed or sent.
+   */
+  async propose(trade: Trade, mode: { dryRun: boolean }): Promise<Hex> {
+    if (mode.dryRun !== false || envDryRun()) throw new SendBlockedError('send blocked: dry-run is in force');
+    const signed = await this.io.sign(trade);
+    if (mode.dryRun !== false || envDryRun()) throw new SendBlockedError('send blocked: dry-run is in force'); // re-check right before sending
+    return this.io.broadcast(signed);
   }
 }
