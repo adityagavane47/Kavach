@@ -12,6 +12,7 @@
     "analyst": "tsx src/analystrun.ts",
     "analyst:live": "tsx src/analystrun.ts --live",
     "demo:fleet-burst": "tsx src/fleetburst.ts",
+    "demo:hijack-freeze": "tsx src/hijackfreeze.ts",
     "demo": "DEMO_MODE=1 tsx src/main.ts",
     "typecheck": "tsc --noEmit",
     "test": "node --import tsx --test --test-concurrency=1 test/*.test.ts",
