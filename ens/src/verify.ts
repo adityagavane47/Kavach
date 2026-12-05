@@ -1,11 +1,17 @@
 // Read-only check of the finished setup: resolvers, records (read back through each name's resolver and, if viem
 // supports it, through the ENSv2 Universal Resolver), and the role matrix. Exit code 1 on any mismatch.
+import type { Hex } from 'viem';
 import { encodeFunctionData, decodeFunctionResult, namehash, zeroAddress, type Address } from 'viem';
 import {
   AGENTS, DESC, OWNER, MODEL, ROLE, ROLE_SET_TEXT, ROLE_SET_RESOLVER, ROLE_SET_SUBREGISTRY, ROOT_LABEL, VERSION, ETH_REGISTRY, WRITABLE,
   ALL_WRITABLE_KEYS, addrOf, addrAbi, addrs, client, dns, fqdn, keyResource, labelId,
   predictProxy, readConfig, registryAbi, resolverAbi, resolverSalt, signerOf, textAbi, REGISTRY_SALT, short, type Label,
 } from './lib.js';
+import {
+  CAIP2, CONSENT_KEYS, DATE_RE, K_ACCOUNTS, K_CONSENT, K_CONSENT_MSG, K_OWNER_CONSENT, K_OWNER_CONSENT_MSG, K_PAYMENT, TRADER_ROLE_HASH,
+  accountsEntries, isTrader, operatedAccount, paymentPref, recover, same,
+} from './consent.js';
+import { parseAbi } from 'viem';
 import { CONTEXT_KEY, REGISTRATION_VALUE, REGISTRY, WEB_ENDPOINT_KEY, agentContext, agentIds, dashboardUrl, fromDataUri, registrationKey, identityAbi } from './agent-meta.js';
 
 let bad = 0;
@@ -106,6 +112,52 @@ else {
     const res = keyResource(k);
     const has = await client.readContract({ address: resolverOf[y]!, abi: resolverAbi, functionName: 'hasRoles', args: [res, ROLE_SET_TEXT, signerOf(x)] });
     check(!has, `${x} signer cannot write ${k.length > 40 ? k.slice(0, 22) + '…' : k} on ${y}'s resolver`);
+  }
+}
+
+// ---- operated accounts + signed consent + payment preference (everything recomputed from chain state, nothing trusted from a record)
+{
+  console.log('\n-- accounts, consent, payment preference');
+  const accAbi = parseAbi(['function owner() view returns (address)', 'function hasRole(bytes32,address) view returns (bool)']);
+  const json = (v: string): any => { try { return JSON.parse(v); } catch { return undefined; } };
+  for (const l of AGENTS) {
+    const r = resolverOf[l]!, n = fqdn(l), signer = signerOf(l), acct = operatedAccount(l);
+    const [accRaw, cSig, cMsg, oSig, oMsg, payRaw] = await Promise.all([K_ACCOUNTS, K_CONSENT, K_CONSENT_MSG, K_OWNER_CONSENT, K_OWNER_CONSENT_MSG, K_PAYMENT].map((k) => textVia(r, n, k)));
+    // 1. listed accounts == shared/addresses.json (and, for risk/analyst, explicitly the signer EOA)
+    const list = json(accRaw!);
+    const want = accountsEntries(l);
+    check(Array.isArray(list) && list.length === want.length && want.every((w, i) => list[i]?.chain === CAIP2 && same(String(list[i]?.address), w.address) && list[i]?.role === w.role),
+      `${n} kavach.accounts lists ${want.map((w) => `${w.role} ${short(w.address)}`).join(', ')} (addresses.json)`);
+    // 2. agent consent: message has the exact template for this signer/account/name and a valid date; signature recovers to the signer
+    const m = /^I, (0x[0-9a-fA-F]{40}), operate (0x[0-9a-fA-F]{40}) on (eip155:\d+) for ([a-z]+\.kavach\.eth)\. Issued (\d{4}-\d{2}-\d{2})\.$/.exec(cMsg ?? '');
+    check(!!m && same(m[1]!, signer) && same(m[2]!, acct) && m[3] === CAIP2 && m[4] === n && DATE_RE.test(m[5]!), `${n} consent message names signer ${short(signer)}, account ${short(acct)}, ${CAIP2}, ${n}, issued ${m?.[5]}`);
+    let rec = ''; try { rec = await recover(cMsg!, cSig as Hex); } catch { /* malformed */ }
+    check(!!rec && same(rec, signer), `${n} kavach.accounts.consent recovers to signer ${short(signer)} (got ${rec ? short(rec) : 'unrecoverable'})`);
+    if (isTrader(l)) {
+      // 3. trader account: owner consent + on-chain proof the signer really is that account's trader (ERC-1271 unsupported by Bloxchain 2.0.0)
+      const om = /^I, (0x[0-9a-fA-F]{40}), own (0x[0-9a-fA-F]{40}) on (eip155:\d+) and authorize (0x[0-9a-fA-F]{40}) to operate it as trader for ([a-z]+\.kavach\.eth)\. Issued (\d{4}-\d{2}-\d{2})\.$/.exec(oMsg ?? '');
+      check(!!om && same(om[1]!, OWNER) && same(om[2]!, acct) && om[3] === CAIP2 && same(om[4]!, signer) && om[5] === n && om[6] === m?.[5], `${n} owner consent message names owner, account, signer, ${n}, same issue date`);
+      let orec = ''; try { orec = await recover(oMsg!, oSig as Hex); } catch { /* malformed */ }
+      check(!!orec && same(orec, OWNER), `${n} kavach.accounts.ownerConsent recovers to owner ${short(OWNER)} (got ${orec ? short(orec) : 'unrecoverable'})`);
+      const [accOwner, hasTrader] = await Promise.all([
+        client.readContract({ address: acct, abi: accAbi, functionName: 'owner' }),
+        client.readContract({ address: acct, abi: accAbi, functionName: 'hasRole', args: [TRADER_ROLE_HASH, signer] }),
+      ]);
+      check(same(accOwner, OWNER), `${short(acct)}.owner() on-chain = owner ${short(OWNER)}`);
+      check(hasTrader, `${short(acct)}.hasRole(KAVACH_TRADER, ${l} signer ${short(signer)}) on-chain`);
+    } else {
+      check(!oSig && !oMsg, `${n} has no ownerConsent (no governed account; signer EOA only)`);
+    }
+    // 4. payment preference parses and matches addresses.json
+    const pay = json(payRaw!), wp = paymentPref(l);
+    check(!!pay && JSON.stringify(pay.chains) === JSON.stringify(wp.chains) && /^eip155:\d+$/.test(pay.chains?.[0] ?? '') && Array.isArray(pay.assets) && pay.assets.length === 1
+      && pay.assets[0].symbol === 'kUSDC' && same(String(pay.assets[0].address), wp.assets[0]!.address) && same(String(pay.payTo), wp.payTo),
+      `${n} kavach.paymentPreference parses: ${CAIP2}, kUSDC ${short(addrs.tokens.kUSDC.address)}, payTo ${short(wp.payTo)}`);
+  }
+  // nobody but the owner may write ANY of these keys, on any resolver
+  for (const x of AGENTS) for (const y of AGENTS) for (const k of CONSENT_KEYS) {
+    const has = await client.readContract({ address: resolverOf[y]!, abi: resolverAbi, functionName: 'hasRoles', args: [keyResource(k), ROLE_SET_TEXT, signerOf(x)] });
+    check(!has, `${x} signer cannot write ${k} on ${y}'s resolver`);
   }
 }
 // end-to-end: the way apps/dashboard resolve names (ENSv2 Universal Resolver); needs a viem build that speaks UR v2

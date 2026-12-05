@@ -64,6 +64,22 @@ npx tsx src/record-addresses.ts && npx tsx src/record-addresses.ts --erc8004   #
 ./scripts/status.sh fire analyst                    # status=fired + revoke BOTH roles
 ```
 
+## Operated accounts, signed consent, payment preference (owner-written, agents get NO role on these keys)
+Per agent name: `kavach.accounts` (JSON list: chain, address, role), `kavach.accounts.consent` + `.consentMessage` (EIP-191 by the agent signer over
+`I, <signer>, operate <account> on eip155:11155111 for <name>.kavach.eth. Issued <YYYY-MM-DD>.`), `kavach.paymentPreference`
+(`{"chains":[..],"assets":[{symbol,address}],"payTo":..}`). Trader accounts also get `kavach.accounts.ownerConsent` + `.ownerConsentMessage`.
+risk and analyst have no Bloxchain account: they list their signer EOA (`role: signer-eoa`) and `payTo` is that EOA.
+
+**Consent route.** `@bloxchain/contracts` 2.0.0 accounts do **not** implement ERC-1271 (no `isValidSignature` in the sources or ABI; the live accounts revert
+`NotSupported`), so a governed account cannot sign for itself. Route taken: a second signature by the account OWNER EOA (`ownerConsent`), and `verify.ts`
+also proves on-chain that `account.owner()` is that EOA and the agent signer holds `KAVACH_TRADER` on the account (`hasRole`, a public read).
+```bash
+cd agents && npm run -s consent:sign -- 2026-12-05 > ../ens/consent/agents.json   # you run it; prints only {date, signatures}
+cd ens && ./scripts/sign-owner-consent.sh 2026-12-05                              # keystore `owner`; writes ens/consent/owner.json
+npm run plan && ./scripts/apply.sh                                                 # plan re-checks every signature recovers first
+npm run verify && npm run revert-test
+```
+
 ## TODO
 - [ ] Demo prep: script where alpha's signer sends ONE real `setText` on gamma's name that reverts (fund the signer first).
 - [ ] Renew before expiry (registered for 1 year; grace period is 28 days).

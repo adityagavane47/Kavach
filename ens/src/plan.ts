@@ -11,6 +11,7 @@ import {
 } from './lib.js';
 import { CONTEXT_KEY, REGISTRATION_VALUE, WEB_ENDPOINT_KEY, agentContext, agentIds, dashboardUrl, registrationKey } from './agent-meta.js';
 import { decodeFunctionResult, namehash } from 'viem';
+import { K_ACCOUNTS, K_CONSENT, K_CONSENT_MSG, K_OWNER_CONSENT, K_OWNER_CONSENT_MSG, K_PAYMENT, accountsRecord, agentMessage, isTrader, loadConsent, ownerMessage, paymentRecord, recover, same } from './consent.js';
 
 interface Step { n: number; desc: string; to: Address; data: Hex; simulate: 'live' | 'depends'; }
 const steps: Step[] = [];
@@ -124,6 +125,29 @@ async function main() {
     for (const [k, v] of want) {
       if ((await readText(resolverOf[l]!, fqdn(l), k)) === v) continue;
       add(`${fqdn(l)} setText "${k.length > 60 ? k.slice(0, 34) + '…' + k.slice(-14) : k}" (${v.length} chars)`, resolverOf[l]!,
+        encodeFunctionData({ abi: resolverAbi, functionName: 'setText', args: [dns(fqdn(l)), k, v] }));
+    }
+  }
+
+  // ---- 7. operated accounts + signed consent + payment preference (owner-only keys; NO agent ever gets a role on them).
+  //         Consent records are planned only when ens/consent/{agents,owner}.json exist AND every signature recovers locally.
+  const consent = loadConsent();
+  if (!consent) console.log('\nnote: ens/consent/{agents,owner}.json missing -> kavach.accounts.consent* records NOT planned (accounts + paymentPreference still are)');
+  for (const l of AGENTS) {
+    const want: [string, string][] = [[K_ACCOUNTS, accountsRecord(l)], [K_PAYMENT, paymentRecord(l)]];
+    if (consent) {
+      const aSig = consent.agent[l], aMsg = agentMessage(l, consent.date);
+      if (!aSig || !same(await recover(aMsg, aSig), signerOf(l))) throw new Error(`consent: ${l} signature missing or does not recover to signer ${signerOf(l)}`);
+      want.push([K_CONSENT, aSig], [K_CONSENT_MSG, aMsg]);
+      if (isTrader(l)) {
+        const oSig = consent.owner[l], oMsg = ownerMessage(l, consent.date);
+        if (!oSig || !same(await recover(oMsg, oSig), OWNER)) throw new Error(`consent: ${l} owner signature missing or does not recover to owner ${OWNER}`);
+        want.push([K_OWNER_CONSENT, oSig], [K_OWNER_CONSENT_MSG, oMsg]);
+      }
+    }
+    for (const [k, v] of want) {
+      if ((await readText(resolverOf[l]!, fqdn(l), k)) === v) continue;
+      add(`${fqdn(l)} setText "${k}" (${v.length} chars)`, resolverOf[l]!,
         encodeFunctionData({ abi: resolverAbi, functionName: 'setText', args: [dns(fqdn(l)), k, v] }));
     }
   }

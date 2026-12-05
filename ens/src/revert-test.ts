@@ -4,6 +4,7 @@ import { BaseError, ContractFunctionRevertedError, type Address } from 'viem';
 import {
   AGENTS, STATUS_KEY, SIGNAL_KEY, WRITABLE, VERSION, addrOf, client, dns, fqdn, predictProxy, resolverAbi, resolverSalt, signerOf, short, type Label,
 } from './lib.js';
+import { CONSENT_KEYS } from './consent.js';
 import { CONTEXT_KEY, WEB_ENDPOINT_KEY, agentIds, registrationKey } from './agent-meta.js';
 
 let bad = 0;
@@ -43,10 +44,10 @@ for (const a of AGENTS) {
   for (const key of own) expect(`${a} writes its own ${key}`, await attempt(s, mine, 'setText', [dns(name), key, 'x']), REV);
   expect(`${a} writes its own addr`, await attempt(s, mine, 'setAddress', [dns(name), 60n, addrOf(a)]), REV);
   // ENSIP-26 / ENSIP-25 records are owner-only: the agent's own key and every other agent's key must revert on every one of them
-  const std = [CONTEXT_KEY, WEB_ENDPOINT_KEY, registrationKey(agentIds()[a] ?? '1')];
+  const std = [CONTEXT_KEY, WEB_ENDPOINT_KEY, registrationKey(agentIds()[a] ?? '1'), ...CONSENT_KEYS];
   for (const key of std) expect(`${a} writes its own ${short_(key)}`, await attempt(s, mine, 'setText', [dns(name), key, 'x']), REV);
   for (const o of AGENTS.filter((x) => x !== a)) {
-    for (const key of [CONTEXT_KEY, WEB_ENDPOINT_KEY, registrationKey(agentIds()[o] ?? '1')])
+    for (const key of [CONTEXT_KEY, WEB_ENDPOINT_KEY, registrationKey(agentIds()[o] ?? '1'), ...CONSENT_KEYS])
       expect(`${a} writes ${o}'s ${short_(key)}  (cross-agent)`, await attempt(s, resolverOf[o], 'setText', [dns(fqdn(o)), key, 'x']), REV);
     // cross-agent: neither status nor signal of anyone else (so other signers can never touch the analyst's kavach.signal, and vice versa)
     for (const key of [STATUS_KEY, SIGNAL_KEY])
