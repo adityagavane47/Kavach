@@ -90,7 +90,8 @@
     "signers": {
       "alpha": "0x1E39b25b182038e021921e990a94Ac51c6823F9B",
       "gamma": "0x4801F210D69331FBB0065971713ecA6A316cC9E1",
-      "delta": "0x2fA15b09D5aB7b72C99d6bde91D67d8c45BFA18c"
+      "delta": "0x2fA15b09D5aB7b72C99d6bde91D67d8c45BFA18c",
+      "analyst": "0xb5a8C2ec6a85125Fd933188F8493C899D0566Ab7"
     },
     "bloxchain": {
       "factory": "0xd0B7fb73518a6F02A06213c909EcB9F410C48Da8",
