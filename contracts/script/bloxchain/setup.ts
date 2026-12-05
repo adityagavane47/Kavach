@@ -176,13 +176,19 @@ const opt = (name: string) => {
 };
 const network = (opt('--network') ?? 'local') as 'local' | 'sepolia';
 const dryRun = flag('--dry-run');
+/** stolen-admin live run (video): wait for Enter after Beat A's on-chain revert and before the guardian cancel. Default ON; --no-pause disables. */
+const pauseForEnter = !flag('--no-pause');
+const waitEnter = async (msg: string) => {
+  if (dryRun || !pauseForEnter) return;
+  await prompt(`\n>> ${msg} Press Enter to continue... `);
+};
 if (!step || !['accounts', 'configure', 'queue', 'queued', 'execute', 'demo', 'stolen-admin'].includes(step)) {
   throw new Error(
     'usage: npx tsx setup.ts <accounts|configure|demo> [--network local|sepolia] [--dry-run]\n' +
       '       npx tsx setup.ts queue --key <KEY> [--value <v[,v2]>] [--allow-bound-change] [--network ..] [--dry-run]\n' +
       '       npx tsx setup.ts queued --tx <hash> [--network ..]   (read-only: id/eta of a queued change)\n' +
       '       npx tsx setup.ts execute --id <N> [--network ..] [--dry-run]\n' +
-      '       npx tsx setup.ts stolen-admin --network sepolia [--dry-run] [--allow-bound-change]   (npm run demo:stolen-admin)'
+      '       npx tsx setup.ts stolen-admin --network sepolia [--dry-run] [--allow-bound-change] [--pause-before-cancel (default on, live only)] [--no-pause]   (npm run demo:stolen-admin)'
   );
 }
 if (!['local', 'sepolia'].includes(network)) throw new Error(`unknown --network ${network}`);
@@ -1238,6 +1244,7 @@ async function stepStolenAdmin(ctx: Ctx): Promise<void> {
     if (rc.status === 'success') throw new Error('GUARDRAIL BYPASS: the owner-only submission SUCCEEDED on-chain');
   }
   log('RESULT A: owner key alone cannot queue the change. bound() unchanged.');
+  await waitEnter('Beat A done (on-chain revert recorded).');
 
   // ---------- Beat B: the proper two-person flow ----------
   section('Beat B: owner signs, guardian submits (--allow-bound-change)');
@@ -1273,6 +1280,9 @@ async function stepStolenAdmin(ctx: Ctx): Promise<void> {
   const b1 = await ctx.client.readContract({ address: cfg, abi: DEMO_CONFIG_ABI, functionName: 'bound', blockNumber: q.block });
   log(`queued tx ${hash}   change id ${q.id}   eta ${istOf(q.eta)}`);
   log(`bound() ${kusdc(b0[0])} -> ${kusdc(b1[0])} (critical change pending: ${b1[1]})`);
+  const bNow = await ctx.client.readContract({ address: cfg, abi: DEMO_CONFIG_ABI, functionName: 'bound' });
+  log(`bound() right now (live read): ${kusdc(bNow[0])}   critical change pending: ${bNow[1]}`);
+  await waitEnter(`Queue landed; guardian cancelChange(${q.id}) is NEXT.`);
   await ctx.client.simulateContract({ address: cfg, abi: DEMO_CONFIG_ABI, functionName: 'cancelChange', args: [q.id], account: guardian });
   const ch = await ctx.guardianWallet!.writeContract({ address: cfg, abi: DEMO_CONFIG_ABI, functionName: 'cancelChange', args: [q.id], chain: ctx.chain, account: ctx.guardianWallet!.account! });
   const crc = await ctx.client.waitForTransactionReceipt({ hash: ch });
