@@ -10,6 +10,7 @@
     "attack": "tsx src/attack.ts",
     "tiers": "tsx src/tiers.ts",
     "analyst": "tsx src/analystrun.ts",
+    "consent:sign": "tsx src/consent-sign.ts",
     "analyst:live": "tsx src/analystrun.ts --live",
     "demo:fleet-burst": "tsx src/fleetburst.ts",
     "demo:hijack-freeze": "tsx src/hijackfreeze.ts",

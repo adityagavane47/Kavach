@@ -13,6 +13,7 @@
 import {
   createWalletClient,
   encodeAbiParameters,
+  getAddress,
   http,
   keccak256,
   parseAbi,
@@ -173,6 +174,21 @@ export class Signer {
     const w = createWalletClient({ account, chain: this.cfg.chain, transport: http(this.cfg.rpcUrl) }) as WalletClient;
     this.wallets.set(role, w);
     return w;
+  }
+
+  /**
+   * EIP-191 "operated account" consent for the ENS records (kavach.accounts.consent). Signs ONLY the fixed sentence
+   *   "I, <this key's address>, operate <its account> on eip155:<chainId> for <role>.<ensRoot>. Issued <YYYY-MM-DD>."
+   * where <its account> is derived from the deployment config (traders: governed account; risk/analyst: the signer EOA),
+   * never taken from the caller. Returns the signature only; the key never leaves this module.
+   */
+  async signConsent(role: Exclude<KeyRole, 'relayer'>, date: string): Promise<Hex> {
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) throw new Error('date must be YYYY-MM-DD');
+    const me = this.expected(role);
+    const account = role === 'alpha' || role === 'gamma' || role === 'delta' ? this.cfg.addresses.accounts[role] : me;
+    const message = `I, ${getAddress(me)}, operate ${getAddress(account)} on eip155:${this.cfg.chain.id} for ${role}.${this.cfg.ensRoot}. Issued ${date}.`;
+    const w = this.wallet(role);
+    return w.signMessage({ account: w.account!, message });
   }
 
   /** Fails fast at startup if a needed key is missing or mismatched (never prints it). */
