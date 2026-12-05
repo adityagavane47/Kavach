@@ -64,6 +64,25 @@ function cached(key: string, run: () => Promise<string>): Promise<string> {
   return p;
 }
 
+// Per-IP sliding window (in-memory; per serverless instance, which is fine as a courtesy limit on Vercel).
+const RATE_LIMIT = 30;
+const RATE_WINDOW_MS = 60_000;
+const hits = new Map<string, number[]>();
+/** Returns 0 if allowed, else seconds until the oldest hit leaves the window. */
+function rateLimit(ip: string): number {
+  const now = Date.now();
+  for (const [k, ts] of hits) if (ts[ts.length - 1] <= now - RATE_WINDOW_MS) hits.delete(k);
+  const recent = (hits.get(ip) ?? []).filter((t) => t > now - RATE_WINDOW_MS);
+  if (recent.length >= RATE_LIMIT) {
+    hits.set(ip, recent);
+    return Math.max(1, Math.ceil((recent[0] + RATE_WINDOW_MS - now) / 1000));
+  }
+  recent.push(now);
+  hits.set(ip, recent);
+  return 0;
+}
+const clientIp = (req: Request): string => req.headers.get('x-forwarded-for')?.split(',')[0]?.trim() || 'unknown';
+
 const CORS = {
   'access-control-allow-origin': '*',
   'access-control-allow-methods': 'POST, OPTIONS',
@@ -128,6 +147,13 @@ const json = (body: unknown, status = 200) =>
   new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json', ...CORS } });
 
 export async function POST(req: Request): Promise<Response> {
+  const retryAfter = rateLimit(clientIp(req));
+  if (retryAfter > 0) {
+    return new Response(JSON.stringify(fail(null, -32029, 'rate limited')), {
+      status: 429,
+      headers: { 'content-type': 'application/json', 'retry-after': String(retryAfter), ...CORS },
+    });
+  }
   const text = await req.text();
   if (text.length > MAX_BODY_BYTES) return json(fail(null, -32600, 'Request too large'), 413);
   let body: unknown;
