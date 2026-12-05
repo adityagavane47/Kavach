@@ -25,7 +25,7 @@ function LiveDashboard() {
     <Layout header={<Header pendingRule={pendingRule} live={bound} feedReconnecting={feedReconnecting} />}>
       <FleetPanel agents={agents} />
       <ActivityFeed events={events} />
-      <ApprovalQueue queue={queue} live onDone={refresh} />
+      <ApprovalQueue queue={queue} live paused={bound.paused} onDone={refresh} />
     </Layout>
   );
 }

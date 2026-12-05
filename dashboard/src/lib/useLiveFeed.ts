@@ -328,6 +328,7 @@ export function useLiveFeed() {
                 : k === 'THRESHOLDS' ? `T1 ${fmtQuote(t1)}, T2 ${fmtQuote(t2)} kUSDC`
                 : k === 'S_MAX_BPS' ? `${Number(sMaxBps) / 100}%`
                 : k === 'TWAP_WINDOW' ? `${twapWindow}s`
+                : k === 'UNPAUSE' ? (paused ? 'paused' : 'active')
                 : undefined;
             const prevHex = oldData.current.get(id.toString());
             let twapDecreased: boolean | undefined;

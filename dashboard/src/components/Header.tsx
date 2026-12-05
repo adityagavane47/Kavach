@@ -141,7 +141,11 @@ export function Header({
           )}
           {live?.status === 'loading' && <span className="text-steel">Reading Sepolia</span>}
           {live?.status === 'error' && <span className="text-oxblood">Could not reach Sepolia RPC. This number is not verified.</span>}
-          {live?.paused && <span className="font-semibold text-oxblood">Fleet paused</span>}
+          {live?.paused && (
+            <span className="bg-oxblood px-2 py-0.5 text-t17 font-semibold text-fog" role="status">
+              Fleet paused
+            </span>
+          )}
           {feedReconnecting && (
             <span className="border border-steel px-2 py-0.5 text-t17 text-steel" role="status">
               Feed reconnecting
@@ -151,6 +155,16 @@ export function Header({
             Assumptions
           </PressButton>
         </div>
+
+        {live?.paused && (
+          <div
+            className="mt-4 border-l-4 border-oxblood bg-oxblood/10 px-3 py-2 text-oxblood"
+            role="status"
+          >
+            <span className="font-semibold">Fleet paused:</span> trading and trade approvals are halted on-chain until
+            a time-locked <code>UNPAUSE</code> executes.
+          </div>
+        )}
 
         {live?.status === 'ok' && live.cap != null && (
           <div className="mt-4 max-w-md">

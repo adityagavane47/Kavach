@@ -119,7 +119,17 @@ function Review({
   );
 }
 
-export function ApprovalQueue({ queue, live = false, onDone }: { queue: Held[]; live?: boolean; onDone?: () => void }) {
+export function ApprovalQueue({
+  queue,
+  live = false,
+  paused = false,
+  onDone,
+}: {
+  queue: Held[];
+  live?: boolean;
+  paused?: boolean;
+  onDone?: () => void;
+}) {
   const now = useNow();
   const { ready, hint, address, role, guardianAddress } = useSigner();
   const { writeContractAsync } = useWriteContract();
@@ -172,9 +182,16 @@ export function ApprovalQueue({ queue, live = false, onDone }: { queue: Held[]; 
     }
   }
 
+  const isPaused = live && paused;
+
   return (
     <section aria-labelledby="queue-h" className="flex flex-col">
       <h2 id="queue-h" className="text-t21">Approval queue ({queue.length})</h2>
+      {isPaused && (
+        <p className="mt-3 border-l-2 border-oxblood bg-oxblood/10 py-1.5 pl-3 pr-3 font-semibold text-oxblood" role="status">
+          Fleet paused — approvals are halted on-chain.
+        </p>
+      )}
       <ul className="mt-4">
         {queue.map((h) => (
           <li key={h.opId} className="border-t border-steel py-4 last:border-b">
@@ -194,7 +211,7 @@ export function ApprovalQueue({ queue, live = false, onDone }: { queue: Held[]; 
             </dl>
             {isGuardian && (
               <div className="mt-3 flex gap-3">
-                <PressButton disabled={!canSign || !!busy} onClick={() => open({ fn: 'approve', opId: h.opId })} className={`${btn} bg-brass text-ink`}>
+                <PressButton disabled={!canSign || !!busy || isPaused} onClick={() => open({ fn: 'approve', opId: h.opId })} className={`${btn} bg-brass text-ink`}>
                   Approve
                 </PressButton>
                 <PressButton disabled={!canSign || !!busy} onClick={() => open({ fn: 'cancel', opId: h.opId })} className={`${btn} border border-ink`}>
@@ -221,8 +238,8 @@ export function ApprovalQueue({ queue, live = false, onDone }: { queue: Held[]; 
       <div className="mt-8">
         {isGuardian && (
           <>
-            <PressButton disabled={!canSign || !!busy} onClick={() => open({ fn: 'pause' })} className={`${btn} w-full bg-oxblood py-3 text-fog`}>
-              Pause fleet
+            <PressButton disabled={!canSign || !!busy || isPaused} onClick={() => open({ fn: 'pause' })} className={`${btn} w-full bg-oxblood py-3 text-fog`}>
+              {isPaused ? 'Fleet paused' : 'Pause fleet'}
             </PressButton>
             {live && review?.fn === 'pause' && (
               <Review

@@ -221,6 +221,14 @@ const dec = (types: string[], data: Hex) =>
 
 /** Decode a Config rule-change payload into text. Falls back to raw hex. */
 export function decodeRule(key: string, data: Hex): string {
+  if (key === 'UNPAUSE') {
+    if (!data || data === '0x') return 'unpause fleet';
+    try {
+      return (dec(['bool'], data)[0] as boolean) ? 'paused' : 'active';
+    } catch {
+      return 'unpause fleet';
+    }
+  }
   if (!data || data === '0x') return 'unset';
   try {
     switch (key) {

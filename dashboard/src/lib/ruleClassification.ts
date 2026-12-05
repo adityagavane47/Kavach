@@ -58,6 +58,14 @@ export function classifyPendingRule(rule: ClassifiableRule, criticalChangePendin
     };
   }
 
+  if (rule.key === 'UNPAUSE') {
+    return {
+      severity: 'neutral',
+      headline: "Doesn't change the maximum loss.",
+      detail: "Resumes trading after the guardian's pause. Doesn't change the maximum loss.",
+    };
+  }
+
   return {
     severity: 'neutral',
     headline: "Doesn't change the maximum loss.",
