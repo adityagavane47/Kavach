@@ -44,7 +44,7 @@ check((await textVia(rRoot, fqdn('kavach'), 'kavach.lossBound')) === cfg.bound, 
 for (const l of ['treasury', ...AGENTS] as const) {
   const r = resolverOf[l]!, n = fqdn(l);
   const exp: [string, string][] = [['description', DESC[l]!], ['kavach.role', ROLE[l]!], ['kavach.model', MODEL[l]!],
-    ['kavach.limits', cfg.limits], ['kavach.status', l === 'delta' ? 'inactive' : 'active']];
+    ['kavach.limits', cfg.limits], ['kavach.status', 'active']];
   for (const [k, v] of exp) check((await textVia(r, n, k)) === v, `${n} ${k} = ${v.length > 48 ? v.slice(0, 45) + '...' : v}`);
   check((await addrVia(r, n)) === addrOf(l).toLowerCase(), `${n} addr = ${addrOf(l)}`);
 }
@@ -116,7 +116,7 @@ try {
   const ur = createPublicClient({ chain: { ...sepolia, contracts: { ...sepolia.contracts, ensUniversalResolver: { address: protocol.universalResolverV2 as Address } } }, transport: http(RPC) });
   for (const l of AGENTS) {
     const st = await ur.getEnsText({ name: fqdn(l), key: 'kavach.status' });
-    check(st === (l === 'delta' ? 'inactive' : 'active'), `Universal Resolver: ${fqdn(l)} kavach.status = ${st}`);
+    check(st === 'active', `Universal Resolver: ${fqdn(l)} kavach.status = ${st}`);
   }
   for (const l of withIds) {
     const id = ids[l]!;

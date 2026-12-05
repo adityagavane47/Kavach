@@ -101,7 +101,7 @@ export const addrOf = (l: Label | 'treasury'): Address => (l === 'analyst' ? sig
 
 export const MODEL: Record<string, string> = {
   treasury: 'none', alpha: 'claude-haiku-5-5', gamma: 'openrouter-free (fallback claude-haiku-5-5)',
-  risk: 'none (rule-based, no LLM)', delta: 'claude-haiku-5-5', analyst: 'claude-sonnet-5-5',
+  risk: 'none (rule-based, no LLM)', delta: 'claude-haiku-5-5', analyst: 'claude-haiku-5-5',
 };
 export const ROLE: Record<string, string> = { treasury: 'treasury', alpha: 'trader', gamma: 'trader', risk: 'risk', delta: 'trader', analyst: 'analyst' };
 export const DESC: Record<string, string> = {
