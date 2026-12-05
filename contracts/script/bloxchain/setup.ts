@@ -51,6 +51,7 @@ import {
   formatUnits,
   formatEther,
   formatGwei,
+  custom,
   http,
   keccak256,
   parseAbi,
@@ -253,6 +254,63 @@ async function keystoreAccount(name: string): Promise<Account> {
 
 // ============ context ============
 
+/**
+ * Guardian EOA 0x4E75…92CD carries an EIP-7702 delegation, and public nodes allow only ONE pending tx for a delegated
+ * account ("in-flight transaction limit reached for delegated accounts"). Every tx the guardian wallet sends therefore:
+ *  1. first waits for the previous guardian tx's receipt AND pending nonce == latest nonce, on the SAME rpc used to send;
+ *  2. on that specific error, retries up to 6 times with a 10s backoff.
+ * Wraps the transport, so it covers SDK-built sends (guard/role batches), writeContract and meta-tx submits alike.
+ */
+const GUARDIAN_SEND_METHODS = new Set(['eth_sendRawTransaction', 'eth_sendTransaction']);
+const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
+const inFlightLimit = (e: unknown): boolean => {
+  const o = e as { message?: string; details?: string; cause?: unknown; shortMessage?: string } | undefined;
+  const text = `${o?.message ?? ''} ${o?.details ?? ''} ${o?.shortMessage ?? ''} ${String(o?.cause ?? '')}`.toLowerCase();
+  return text.includes('in-flight transaction limit');
+};
+
+function guardianTransport(rpc: string, chain: Chain, guardian: Address) {
+  const inner = http(rpc, { retryCount: 0 })({ chain, retryCount: 0 });
+  const req = (method: string, params: unknown[] = []) =>
+    (inner.request as (a: { method: string; params: unknown[] }) => Promise<unknown>)({ method, params });
+  let lastHash: Hex | undefined;
+  const count = async (tag: 'pending' | 'latest') => BigInt((await req('eth_getTransactionCount', [guardian, tag])) as string);
+
+  async function settle(): Promise<void> {
+    const deadline = Date.now() + 180_000;
+    if (lastHash) {
+      while ((await req('eth_getTransactionReceipt', [lastHash])) == null) {
+        if (Date.now() > deadline) throw new Error(`previous guardian tx ${lastHash} has no receipt after 180s`);
+        await sleep(2_000);
+      }
+    }
+    for (;;) {
+      const [pending, latest] = await Promise.all([count('pending'), count('latest')]);
+      if (pending === latest) return;
+      if (Date.now() > deadline) throw new Error(`guardian nonce pending ${pending} != latest ${latest} after 180s`);
+      await sleep(2_000);
+    }
+  }
+
+  return custom({
+    async request({ method, params }: { method: string; params?: unknown }) {
+      if (!GUARDIAN_SEND_METHODS.has(method)) return req(method, (params as unknown[]) ?? []);
+      await settle();
+      for (let attempt = 1; ; attempt++) {
+        try {
+          const hash = (await req(method, (params as unknown[]) ?? [])) as Hex;
+          lastHash = hash;
+          return hash;
+        } catch (e) {
+          if (!inFlightLimit(e) || attempt > 6) throw e;
+          log('waiting for the previous guardian tx to clear…');
+          await sleep(10_000);
+        }
+      }
+    },
+  });
+}
+
 interface Roles {
   owner: Address;
   guardian: Address;
@@ -307,6 +365,13 @@ async function makeCtx(): Promise<Ctx> {
   }
   const wallet = (account: Account | Address) =>
     createWalletClient({ account, chain, transport: http(rpc) }) as WalletClient;
+  // Guardian sends go through the one-pending-tx guard (see guardianTransport).
+  const guardianWalletFor = (account: Account | Address) =>
+    createWalletClient({
+      account,
+      chain,
+      transport: guardianTransport(rpc, chain, typeof account === 'string' ? account : account.address),
+    }) as WalletClient;
 
   if (network === 'local') {
     // Anvil's unlocked dev accounts, used by address only: Anvil signs, no key is handled here.
@@ -321,7 +386,7 @@ async function makeCtx(): Promise<Ctx> {
       blox,
       roles: { owner, guardian, recovery, risk, relayer, signers: { alpha, gamma, delta }, attacker },
       ownerWallet: wallet(owner),
-      guardianWallet: wallet(guardian),
+      guardianWallet: guardianWalletFor(guardian),
       relayerWallet: wallet(relayer),
       signerWallets: { alpha: wallet(alpha), gamma: wallet(gamma), delta: wallet(delta) },
     };
@@ -353,7 +418,7 @@ async function makeCtx(): Promise<Ctx> {
       if (!same(guardian.address, roles.guardian)) {
         throw new Error(`keystore "guardian" is ${guardian.address}, expected GUARDIAN_ADDRESS ${roles.guardian}`);
       }
-      ctx.guardianWallet = wallet(guardian);
+      ctx.guardianWallet = guardianWalletFor(guardian);
     }
   }
   return ctx;
