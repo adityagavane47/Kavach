@@ -110,6 +110,57 @@ export async function readMarketExposure(twapWindowSec: number, poolAddr?: Addre
   return totalUsdc + wethValue;
 }
 
+export interface ExplorerLiveState {
+  cFleetKusdc: number;
+  sMaxPct: number;
+  feePct: number;
+  windowHours: number;
+  reactHours: number;
+  exposureKusdc: number;
+}
+
+let explorerCache: { at: number; p: Promise<ExplorerLiveState> } | null = null;
+
+/** Reads live C_fleet, s_max, fee, window, delay, and trader market exposure (cached 10s unless force=true). */
+export function readLiveExplorerState(force = false): Promise<ExplorerLiveState> {
+  if (!force && explorerCache && Date.now() - explorerCache.at < 10_000) {
+    return explorerCache.p;
+  }
+  const p = (async (): Promise<ExplorerLiveState> => {
+    const [cFleet, sMaxBps, windowSec, delaySec, twapWindow, poolAddr] = (await Promise.all([
+      publicClient.readContract({ address: CONFIG, abi: configAbi, functionName: 'cFleet' }),
+      publicClient.readContract({ address: CONFIG, abi: configAbi, functionName: 'sMaxBps' }),
+      publicClient.readContract({ address: CONFIG, abi: configAbi, functionName: 'FLEET_WINDOW' }),
+      publicClient.readContract({ address: CONFIG, abi: configAbi, functionName: 'DELAY' }),
+      publicClient.readContract({ address: CONFIG, abi: configAbi, functionName: 'twapWindow' }),
+      publicClient.readContract({
+        address: CONFIG,
+        abi: configAbi,
+        functionName: 'poolFor',
+        args: [KWETH_ADDR, KUSDC_ADDR, POOL_FEE],
+      }),
+    ])) as [bigint, bigint, bigint, bigint, bigint | number, Address];
+
+    const exposureRaw = await readMarketExposure(Number(twapWindow), poolAddr);
+    const feePct = poolAddr && poolAddr !== '0x0000000000000000000000000000000000000000' ? POOL_FEE / 10_000 : 0.3;
+
+    return {
+      cFleetKusdc: Number(formatUnits(cFleet, QUOTE.decimals)),
+      sMaxPct: Number(sMaxBps) / 100,
+      feePct,
+      windowHours: Math.max(1, Number(windowSec) / 3600),
+      reactHours: Math.min(168, Math.max(1, Math.round(Number(delaySec) / 3600))),
+      exposureKusdc: Number(formatUnits(exposureRaw, QUOTE.decimals)),
+    };
+  })().catch((err) => {
+    explorerCache = null;
+    throw err;
+  });
+
+  explorerCache = { at: Date.now(), p };
+  return p;
+}
+
 export const ENS_ROOT = addresses.ens.name;
 export const UNIVERSAL_RESOLVER = addresses.ens.universalResolver as Address;
 export const ENS_RESOLVERS = addresses.ens.resolvers as Record<string, Address>;

@@ -1,18 +1,57 @@
 'use client';
 
-import { useRef } from 'react';
-import { motion } from 'motion/react';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { motion, useReducedMotion } from 'motion/react';
 import type { KavachEvent } from '@shared/events';
 import { describe, etherscanTx, eventKey, shortHash, timeAgo, toneOf, TONE } from '@/lib/format';
 import { SPRING } from '@/lib/motion';
 import { useNow } from '@/lib/useKavachFeed';
 
-export function ActivityFeed({ events }: { events: KavachEvent[] }) {
+export function ActivityFeed({ events, hydrated = true }: { events: KavachEvent[]; hydrated?: boolean }) {
   const now = useNow();
-  const visible = events.filter((e) => e.type !== 'AgentThought').slice(0, 60); // newest first
-  // Items present on first paint don't animate; later arrivals spring in from the top once.
-  const initial = useRef<Set<string> | null>(null);
-  if (initial.current === null && visible.length > 0) initial.current = new Set(visible.map(eventKey));
+  const reduce = !!useReducedMotion();
+  const visible = useMemo(() => events.filter((e) => e.type !== 'AgentThought').slice(0, 60), [events]);
+
+  const seenRef = useRef<Set<string>>(new Set());
+  const primedRef = useRef(false);
+  const [freshKeys, setFreshKeys] = useState<Set<string>>(() => new Set());
+
+  useEffect(() => {
+    const keys = visible.map(eventKey);
+    if (!hydrated) {
+      for (const k of keys) seenRef.current.add(k);
+      return;
+    }
+    if (!primedRef.current) {
+      for (const k of keys) seenRef.current.add(k);
+      primedRef.current = true;
+      return;
+    }
+
+    const arrived: string[] = [];
+    for (const k of keys) {
+      if (!seenRef.current.has(k)) {
+        seenRef.current.add(k);
+        arrived.push(k);
+      }
+    }
+    if (arrived.length === 0 || reduce) return;
+
+    setFreshKeys((prev) => {
+      const next = new Set(prev);
+      for (const k of arrived) next.add(k);
+      return next;
+    });
+
+    const id = window.setTimeout(() => {
+      setFreshKeys((prev) => {
+        const next = new Set(prev);
+        for (const k of arrived) next.delete(k);
+        return next;
+      });
+    }, 1500);
+    return () => window.clearTimeout(id);
+  }, [visible, hydrated, reduce]);
 
   return (
     <section aria-labelledby="feed-h">
@@ -22,15 +61,31 @@ export function ActivityFeed({ events }: { events: KavachEvent[] }) {
           const key = eventKey(e);
           const tone = TONE[toneOf(e)];
           const { title, detail } = describe(e);
-          const isNew = initial.current !== null && !initial.current.has(key);
+          const isNew = !reduce && hydrated && primedRef.current && (!seenRef.current.has(key) || freshKeys.has(key));
           return (
             <motion.li
               key={key}
-              layout="position"
-              initial={isNew ? { opacity: 0, y: -24 } : false}
-              animate={{ opacity: 1, y: 0 }}
-              transition={SPRING}
-              className="border-t border-steel py-3 last:border-b"
+              layout={reduce ? false : 'position'}
+              initial={isNew ? { opacity: 0, y: -20 } : false}
+              animate={
+                isNew
+                  ? {
+                      opacity: 1,
+                      y: 0,
+                      backgroundColor: ['rgba(168, 119, 42, 0.18)', 'rgba(168, 119, 42, 0)'],
+                    }
+                  : { opacity: 1, y: 0 }
+              }
+              transition={
+                isNew
+                  ? {
+                      opacity: SPRING,
+                      y: SPRING,
+                      backgroundColor: { duration: 1.4, ease: 'easeOut' },
+                    }
+                  : { duration: 0 }
+              }
+              className="border-t border-steel px-2 -mx-2 py-3 last:border-b"
             >
               <div className="flex items-baseline justify-between gap-3">
                 <span className={`flex items-center gap-2 font-semibold ${tone.text}`}>

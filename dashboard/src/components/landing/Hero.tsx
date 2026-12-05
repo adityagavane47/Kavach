@@ -5,7 +5,7 @@ import { useRouter } from 'next/navigation';
 import { useBoundReads } from '@/lib/useBoundReads';
 import { BOUND } from '@/lib/bound';
 import { navigateWithTransition } from '@/lib/viewTransition';
-import { Ceiling } from './Ceiling';
+import { AttacksPanel } from './AttacksPanel';
 import { OpenFleetLink } from './OpenFleetLink';
 import { SpendBar } from './SpendBar';
 
@@ -41,8 +41,8 @@ export function Hero() {
       </header>
       <div className="mt-12 grid grid-cols-1 gap-12 lg:grid-cols-12 lg:gap-8">
         <div className="min-w-0 lg:col-span-6">
-          <h1 className="font-expanded text-t33 md:text-t42">
-            Your agents can be hacked. Your treasury still can&apos;t lose more than this.
+          <h1 className="font-expanded text-t27 md:text-t33">
+            Your agents can be hacked. Your fleet still can&apos;t lose more than this.
           </h1>
           {/* Shares a view-transition-name with the dashboard's bound panel so it morphs on navigation. */}
           <p
@@ -56,11 +56,8 @@ export function Hero() {
           <div className="mt-1 flex flex-wrap items-center gap-x-4 gap-y-2">
             <p className="text-t21 text-steel">per {hours} hours</p>
             {r.status === 'ok' && r.paused && (
-              <span
-                className="border border-oxblood bg-oxblood/10 px-2.5 py-0.5 text-t17 font-semibold text-oxblood"
-                role="status"
-              >
-                Fleet paused by guardian, resumes after time-lock
+              <span className="inline-flex items-center gap-1.5 text-t17 font-semibold text-oxblood" role="status">
+                <span aria-hidden>●</span> Fleet paused by guardian, resumes after time-lock
               </span>
             )}
           </div>
@@ -73,7 +70,7 @@ export function Hero() {
           </div>
         </div>
         <div className="min-w-0 lg:col-span-6">
-          <Ceiling bound={`${amount} ${BOUND.token} per ${hours} hours`} />
+          <AttacksPanel />
         </div>
       </div>
     </section>

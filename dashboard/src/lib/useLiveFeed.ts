@@ -85,6 +85,7 @@ export function useLiveFeed() {
   const [tick, setTick] = useState(0);
   /** True while the eth_getLogs feed is failing. Independent of `bound`, which only needs eth_call reads. */
   const [feedReconnecting, setFeedReconnecting] = useState(false);
+  const [feedHydrated, setFeedHydrated] = useState(false);
 
   const entries = useRef<Entry[]>([]);
   const cursor = useRef<bigint | null>(null);
@@ -186,9 +187,22 @@ export function useLiveFeed() {
       }
     }
 
-    loadEvidenceEvents().then((ev) => {
-      if (!stopped && ev.length) setEvidenceEvents(ev);
-    });
+    let evidenceSettled = false;
+    let initialPollSettled = false;
+    const maybeMarkHydrated = () => {
+      if (!stopped && evidenceSettled && initialPollSettled) {
+        setFeedHydrated(true);
+      }
+    };
+
+    loadEvidenceEvents()
+      .then((ev) => {
+        if (!stopped && ev.length) setEvidenceEvents(ev);
+      })
+      .finally(() => {
+        evidenceSettled = true;
+        maybeMarkHydrated();
+      });
 
     async function pollEvents() {
       return pollContractLogs({
@@ -392,7 +406,13 @@ export function useLiveFeed() {
           console.error('[kavach] log feed failed, will retry', err);
           if (!stopped) setFeedReconnecting(true);
         },
-      ).finally(() => { feedBusy = false; });
+      ).finally(() => {
+        feedBusy = false;
+        if (!initialPollSettled) {
+          initialPollSettled = true;
+          maybeMarkHydrated();
+        }
+      });
       await Promise.all([state, feed]);
     }
 
@@ -409,5 +429,5 @@ export function useLiveFeed() {
     [liveEvents, evidenceEvents],
   );
 
-  return { events, agents, queue, pendingRule, bound, feedReconnecting, refresh };
+  return { events, agents, queue, pendingRule, bound, feedReconnecting, feedHydrated, refresh };
 }

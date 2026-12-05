@@ -13,18 +13,18 @@ function MockDashboard() {
   return (
     <Layout header={<Header pendingRule={pendingRule} />}>
       <FleetPanel agents={agents} />
-      <ActivityFeed events={events} />
+      <ActivityFeed events={events} hydrated={events.length > 0} />
       <ApprovalQueue queue={queue} />
     </Layout>
   );
 }
 
 function LiveDashboard() {
-  const { events, agents, queue, pendingRule, bound, feedReconnecting, refresh } = useLiveFeed();
+  const { events, agents, queue, pendingRule, bound, feedReconnecting, feedHydrated, refresh } = useLiveFeed();
   return (
     <Layout header={<Header pendingRule={pendingRule} live={bound} feedReconnecting={feedReconnecting} />}>
       <FleetPanel agents={agents} />
-      <ActivityFeed events={events} />
+      <ActivityFeed events={events} hydrated={feedHydrated} />
       <ApprovalQueue queue={queue} live paused={bound.paused} onDone={refresh} />
     </Layout>
   );
