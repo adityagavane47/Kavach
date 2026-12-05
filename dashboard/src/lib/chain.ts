@@ -166,7 +166,12 @@ export const UNIVERSAL_RESOLVER = addresses.ens.universalResolver as Address;
 export const ENS_RESOLVERS = addresses.ens.resolvers as Record<string, Address>;
 export const ERC8004 = addresses.ens.erc8004;
 
-export const RPC_URL = process.env.NEXT_PUBLIC_SEPOLIA_RPC || undefined; // undefined = viem's public default
+// Browser: NEXT_PUBLIC_SEPOLIA_RPC (domain-allowlisted Alchemy key; undefined = viem's public default).
+// Server (api/mcp, sandbox, SSR): requests carry no Origin, so a domain-allowlisted key is rejected. Use SEPOLIA_RPC_SERVER.
+export const RPC_URL =
+  typeof window === 'undefined'
+    ? process.env.SEPOLIA_RPC_SERVER || 'https://ethereum-sepolia-rpc.publicnode.com'
+    : process.env.NEXT_PUBLIC_SEPOLIA_RPC || undefined;
 
 const sepoliaWithEnsV2 = {
   ...sepolia,
