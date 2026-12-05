@@ -134,7 +134,9 @@ async function attackB(): Promise<void> {
   evidence.push({ label: `b) KavachRouter.propose (${bVariant === 'fee' ? 'fee tier 500, not allowlisted' : 'minOut below floor'})`, hash, outcome: `tx ${rc.status}; TradeRejected`, reason: reasons.join(', ') });
 }
 
-if (frozen || !isTrader || rules.paused) bad(`gamma is ${frozen ? 'frozen' : !isTrader ? 'not a trader' : 'paused'}; the router would reject for that reason instead`);
+if (frozen || !isTrader) bad(`gamma is ${frozen ? 'frozen' : 'not a trader'}; the router would reject for that reason instead`);
+// The fleet pause only matters for (b), which goes through KavachRouter. (a) is a Bloxchain RBAC rejection (NoPermission) that never reaches the router.
+if (only !== 'a' && rules.paused) bad('gamma is paused; attack (b) would be rejected by the router for that reason instead (use --only a to run the RBAC attack alone)');
 if (only !== 'b') await attackA();
 if (only !== 'a') await attackB();
 
