@@ -3,16 +3,12 @@
 import { useEffect, useState } from 'react';
 import { useAccount, useConnect, useDisconnect, useSwitchChain } from 'wagmi';
 import { SEPOLIA_CHAIN_ID } from '@/lib/wagmi';
+import { useWalletRole } from '@/lib/useWalletRole';
 import { PressButton } from './Press';
 
-/** Wallet state for gating guardian buttons. */
+/** Wallet state + on-chain role for gating guardian controls. */
 export function useSigner() {
-  const [mounted, setMounted] = useState(false);
-  useEffect(() => setMounted(true), []);
-  const { isConnected, chainId, address } = useAccount();
-  const ready = mounted && isConnected && chainId === SEPOLIA_CHAIN_ID;
-  const hint = !mounted || !isConnected ? 'Connect a wallet' : chainId !== SEPOLIA_CHAIN_ID ? 'Switch to Sepolia' : '';
-  return { ready, hint, address };
+  return useWalletRole();
 }
 
 export function WalletButton() {

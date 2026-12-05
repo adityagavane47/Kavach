@@ -31,10 +31,88 @@ export interface EnsAgentRecords {
   role: string | null;
   model: string | null;
   limits: string | null;
+  signal: string | null;
   erc8004Id?: string;
   erc8004Registered: boolean;
   endpointWeb: string | null;
   agentContext: string | null;
+}
+
+export interface ParsedAnalystSignal {
+  bias: string;
+  volatility: string;
+  maxSize: string;
+  twapDevBps: number;
+  updatedAtSec: number;
+  updatedLabel: string;
+}
+
+const SIGNAL_STALE_SEC = 15 * 60;
+
+function parseSignalTimestamp(raw: unknown): number | null {
+  if (typeof raw === 'number' && Number.isFinite(raw) && raw > 0) {
+    return raw > 1e12 ? Math.floor(raw / 1000) : Math.floor(raw);
+  }
+  if (typeof raw === 'string' && raw.trim()) {
+    const trimmed = raw.trim();
+    if (/^\d+(\.\d+)?$/.test(trimmed)) {
+      const n = Number(trimmed);
+      if (Number.isFinite(n) && n > 0) return n > 1e12 ? Math.floor(n / 1000) : Math.floor(n);
+    }
+    const ms = Date.parse(trimmed);
+    if (Number.isFinite(ms) && ms > 0) return Math.floor(ms / 1000);
+  }
+  return null;
+}
+
+/**
+ * Parse analyst `kavach.signal` JSON (bias, volatility, maxSize, twapDevBps, timestamp).
+ * Returns null if missing, malformed, or stale (> 15 min).
+ */
+export function parseAnalystSignal(raw: string | null | undefined, nowSec: number | null): ParsedAnalystSignal | null {
+  if (!raw || !raw.trim()) return null;
+  let obj: Record<string, unknown>;
+  try {
+    const parsed = JSON.parse(raw);
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null;
+    obj = parsed as Record<string, unknown>;
+  } catch {
+    return null;
+  }
+
+  const bias = typeof obj.bias === 'string' ? obj.bias.trim() : '';
+  const volatility =
+    typeof obj.volatility === 'string'
+      ? obj.volatility.trim()
+      : typeof obj.volatility === 'number' && Number.isFinite(obj.volatility)
+        ? String(obj.volatility)
+        : '';
+  const maxSize =
+    typeof obj.maxSize === 'string'
+      ? obj.maxSize.trim()
+      : typeof obj.maxSize === 'number' && Number.isFinite(obj.maxSize)
+        ? String(obj.maxSize)
+        : '';
+  const twapDevBps =
+    typeof obj.twapDevBps === 'number'
+      ? obj.twapDevBps
+      : typeof obj.twapDevBps === 'string' && obj.twapDevBps.trim() !== ''
+        ? Number(obj.twapDevBps)
+        : NaN;
+
+  const updatedAtSec = parseSignalTimestamp(obj.ts ?? obj.timestamp ?? obj.updatedAt ?? obj.updated_at ?? obj.time);
+
+  if (!bias || !volatility || !maxSize || !Number.isFinite(twapDevBps) || updatedAtSec == null) {
+    return null;
+  }
+
+  const refNow = nowSec ?? Math.floor(Date.now() / 1000);
+  const ageSec = refNow - updatedAtSec;
+  if (ageSec > SIGNAL_STALE_SEC) return null;
+
+  const mins = Math.max(0, Math.floor(ageSec / 60));
+  const updatedLabel = `updated ${mins}m ago`;
+  return { bias, volatility, maxSize, twapDevBps, updatedAtSec, updatedLabel };
 }
 
 export interface EnsFleetSnapshot {
@@ -70,12 +148,13 @@ const getAddr = (name: string) =>
 async function resolveAgentEns(label: string): Promise<EnsAgentRecords> {
   const ens = ensName(label);
   const erc8004Id = erc8004IdOf(label);
-  const [address, status, role, model, limits, reg, endpointWeb, agentContext] = await Promise.all([
+  const [address, status, role, model, limits, signal, reg, endpointWeb, agentContext] = await Promise.all([
     getAddr(ens),
     getText(ens, 'kavach.status'),
     getText(ens, 'kavach.role'),
     getText(ens, 'kavach.model'),
     getText(ens, 'kavach.limits'),
+    label === 'analyst' ? getText(ens, 'kavach.signal').catch(() => null) : Promise.resolve(null),
     erc8004Id ? getText(ens, registrationKey(erc8004Id)) : Promise.resolve(null),
     getText(ens, ERC8004.recordKeys.endpointWeb),
     getText(ens, ERC8004.recordKeys.context),
@@ -89,6 +168,7 @@ async function resolveAgentEns(label: string): Promise<EnsAgentRecords> {
     role,
     model,
     limits,
+    signal,
     erc8004Id,
     erc8004Registered: reg === '1',
     endpointWeb,

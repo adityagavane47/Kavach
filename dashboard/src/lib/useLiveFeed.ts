@@ -1,11 +1,13 @@
 'use client';
 
 import { useEffect, useMemo, useRef, useState } from 'react';
-import type { Address, Hex } from 'viem';
+import { decodeAbiParameters, type Address, type Hex } from 'viem';
 import type { AgentInfo, AgentName, KavachEvent } from '@shared/events';
+import { classifyPendingRule } from './ruleClassification';
 import {
-  CONFIG, FLEET_CAP_ADDR, ROUTER, accountOf, bytes32Text, configAbi, decodeRule, fleetCapAbi,
-  fmtQuote, fmtToken, getOp, isBeyondHeadError, nameOf, pollContractLogs, publicClient, routerAbi, shortAddr, symbolOf,
+  ANALYST_SIGNER, CONFIG, FLEET_CAP_ADDR, KUSDC_ADDR, KWETH_ADDR, POOL_FEE, ROUTER, accountOf, bytes32Text,
+  configAbi, decodeRule, fleetCapAbi, fmtQuote, fmtToken, getOp, isBeyondHeadError, nameOf, pollContractLogs,
+  publicClient, readMarketExposure, routerAbi, shortAddr, symbolOf,
   type DecodedLog, type KnownName, type LogSource, type Op,
 } from './chain';
 import { loadEvidenceEvents } from './evidence';
@@ -17,12 +19,18 @@ import {
 /** A held tier-3 trade straight from KavachRouter.getOp, in the shape the queue UI already uses. */
 export type LiveHeld = Extract<KavachEvent, { type: 'TradeHeld' }> & { op: Op };
 
+export type PendingRuleChange = Extract<KavachEvent, { type: 'RuleChangeQueued' }> & {
+  twapDecreased?: boolean;
+};
+
 export type FleetAgent = AgentInfo & {
   live?: boolean;
   ensRole?: string | null;
   ensModel?: string | null;
   ensStatus?: string | null;
   ensUrl?: string;
+  ensResolver?: Address;
+  ensSignal?: string | null;
   onChainFrozen?: boolean;
   verifyReason?: string;
   erc8004Id?: string;
@@ -45,6 +53,7 @@ export interface LiveBound {
   cap?: bigint;
   usedText?: string;
   capText?: string;
+  marketExposureText?: string;
   block?: bigint;
 }
 
@@ -61,7 +70,7 @@ const rd = <T,>(address: Address, abi: any, functionName: string, args: unknown[
   publicClient.readContract({ address, abi, functionName, args }) as Promise<T>;
 
 const toAgentRole = (r: string | null): AgentInfo['role'] =>
-  r === 'risk' || r === 'co-signer' ? 'co-signer' : r === 'advisor' ? 'advisor' : 'trader';
+  r === 'risk' || r === 'co-signer' ? 'co-signer' : r === 'advisor' || r === 'analyst' ? 'advisor' : 'trader';
 
 const toAgentStatus = (s: string | null, onChainFrozen: boolean): AgentInfo['status'] =>
   s === 'active' || s === 'frozen' || s === 'fired' ? s : onChainFrozen ? 'frozen' : 'fired';
@@ -71,7 +80,7 @@ export function useLiveFeed() {
   const [evidenceEvents, setEvidenceEvents] = useState<KavachEvent[]>([]);
   const [agents, setAgents] = useState<FleetAgent[]>([]);
   const [queue, setQueue] = useState<LiveHeld[]>([]);
-  const [pendingRule, setPendingRule] = useState<Extract<KavachEvent, { type: 'RuleChangeQueued' }>>();
+  const [pendingRule, setPendingRule] = useState<PendingRuleChange>();
   const [bound, setBound] = useState<LiveBound>({ status: 'loading' });
   const [tick, setTick] = useState(0);
   /** True while the eth_getLogs feed is failing. Independent of `bound`, which only needs eth_call reads. */
@@ -206,7 +215,7 @@ export function useLiveFeed() {
       const block = await publicClient.getBlockNumber();
       const [
         bnd, paused, cFleet, t1, t2, sMaxBps, twapWindow, holdPeriod, window, delay, used, pending, nextOp,
-        deltaActive, ensSnap,
+        deltaActive, poolAddr, ensSnap,
       ] = await Promise.all([
         rd<readonly [bigint, boolean]>(CONFIG, configAbi, 'bound'),
         rd<boolean>(CONFIG, configAbi, 'paused'),
@@ -222,12 +231,18 @@ export function useLiveFeed() {
         rd<readonly bigint[]>(CONFIG, configAbi, 'pendingChanges'),
         rd<bigint>(ROUTER, routerAbi, 'nextOpId'),
         rd<boolean>(CONFIG, configAbi, 'isTrader', [accountOf('delta')]),
+        rd<Address>(CONFIG, configAbi, 'poolFor', [KWETH_ADDR, KUSDC_ADDR, POOL_FEE]).catch(() => undefined),
         readEnsFleetCached().catch((err) => {
           console.error('[kavach] ENS read failed', err);
           return null;
         }),
       ]);
       windowHours.current = Number(window) / 3600;
+
+      const marketExposureRaw = await readMarketExposure(Number(twapWindow), poolAddr).catch((err) => {
+        console.warn('[kavach] market exposure read failed', err);
+        return null;
+      });
 
       const onChainCfg: OnChainConfigSnapshot = {
         cFleet,
@@ -245,9 +260,11 @@ export function useLiveFeed() {
       const rootLossBound = ensSnap?.rootLossBound ?? null;
 
       const frozen = await Promise.all(
-        ensRecords.map((rec) =>
-          rd<boolean>(CONFIG, configAbi, 'frozen', [rec.address ?? accountOf(rec.label as KnownName)]),
-        ),
+        ensRecords.map((rec) => {
+          if (rec.label === 'analyst') return Promise.resolve(false);
+          const addr = rec.address ?? accountOf(rec.label as KnownName);
+          return rd<boolean>(CONFIG, configAbi, 'frozen', [addr]);
+        }),
       );
 
       const list: FleetAgent[] = [];
@@ -260,13 +277,15 @@ export function useLiveFeed() {
           role: toAgentRole(rec.role),
           status: toAgentStatus(rec.status, frozen[i]),
           model: rec.model ?? '',
-          account: rec.address ?? undefined,
+          account: rec.address ?? (rec.label === 'analyst' ? ANALYST_SIGNER : undefined),
           verified: check.verified,
           live: true,
           ensRole: rec.role,
           ensModel: rec.model,
           ensStatus: rec.status,
           ensUrl: ensAppUrl(rec.ens),
+          ensResolver: rec.resolver,
+          ensSignal: rec.signal,
           onChainFrozen: frozen[i],
           verifyReason: check.reason,
           erc8004Id: rec.erc8004Id,
@@ -295,26 +314,50 @@ export function useLiveFeed() {
       });
       held.reverse(); // newest first
 
-      // pending rule change: newest queued id still pending
-      let pr: Extract<KavachEvent, { type: 'RuleChangeQueued' }> | undefined;
+      // pending rule change: inspect all pending ids and surface highest severity (newest on tie)
+      let pr: PendingRuleChange | undefined;
       if (pending.length) {
-        const id = pending.reduce((m, x) => (x > m ? x : m));
-        const [key, data, eta] = await rd<readonly [Hex, Hex, bigint]>(CONFIG, configAbi, 'changes', [id]);
-        const k = bytes32Text(key);
-        const liveOld =
-          k === 'HOLD_PERIOD' ? `${holdPeriod}s`
-            : k === 'C_FLEET' ? `${fmtQuote(cFleet)} kUSDC`
-            : k === 'THRESHOLDS' ? `T1 ${fmtQuote(t1)}, T2 ${fmtQuote(t2)} kUSDC`
-            : k === 'S_MAX_BPS' ? `${Number(sMaxBps) / 100}%`
-            : k === 'TWAP_WINDOW' ? `${twapWindow}s`
-            : undefined;
-        pr = {
-          type: 'RuleChangeQueued', ts: queuedAt.current.get(id.toString()) ?? now, key: k,
-          oldValue: oldData.current.has(id.toString())
-            ? decodeRule(k, oldData.current.get(id.toString())!)
-            : (liveOld ?? 'its current value'),
-          newValue: decodeRule(k, data), executableAt: Number(eta),
-        };
+        const sortedIds = [...pending].sort((a, b) => (a > b ? -1 : a < b ? 1 : 0));
+        const rows = await Promise.all(
+          sortedIds.map(async (id) => {
+            const [key, data, eta] = await rd<readonly [Hex, Hex, bigint]>(CONFIG, configAbi, 'changes', [id]);
+            const k = bytes32Text(key);
+            const liveOld =
+              k === 'HOLD_PERIOD' ? `${holdPeriod}s`
+                : k === 'C_FLEET' ? `${fmtQuote(cFleet)} kUSDC`
+                : k === 'THRESHOLDS' ? `T1 ${fmtQuote(t1)}, T2 ${fmtQuote(t2)} kUSDC`
+                : k === 'S_MAX_BPS' ? `${Number(sMaxBps) / 100}%`
+                : k === 'TWAP_WINDOW' ? `${twapWindow}s`
+                : undefined;
+            const prevHex = oldData.current.get(id.toString());
+            let twapDecreased: boolean | undefined;
+            if (k === 'TWAP_WINDOW') {
+              try {
+                const newTwap = Number(decodeAbiParameters([{ type: 'uint32' }], data)[0]);
+                const oldTwap = prevHex
+                  ? Number(decodeAbiParameters([{ type: 'uint32' }], prevHex)[0])
+                  : Number(twapWindow);
+                twapDecreased = newTwap < oldTwap;
+              } catch {
+                twapDecreased = undefined;
+              }
+            }
+            const item: PendingRuleChange = {
+              type: 'RuleChangeQueued',
+              ts: queuedAt.current.get(id.toString()) ?? now,
+              key: k,
+              oldValue: prevHex ? decodeRule(k, prevHex) : (liveOld ?? 'its current value'),
+              newValue: decodeRule(k, data),
+              executableAt: Number(eta),
+              twapDecreased,
+            };
+            const sev = classifyPendingRule(item, bnd[1]).severity;
+            const rank = sev === 'red' ? 2 : sev === 'amber' ? 1 : 0;
+            return { item, rank };
+          }),
+        );
+        rows.sort((a, b) => b.rank - a.rank);
+        pr = rows[0]?.item;
       }
 
       if (stopped) return;
@@ -323,7 +366,9 @@ export function useLiveFeed() {
       setPendingRule(pr);
       setBound({
         status: 'ok', amount: fmtQuote(bnd[0]), windowHours: Number(window) / 3600, critical: bnd[1], paused,
-        used, cap: cFleet, usedText: fmtQuote(used), capText: fmtQuote(cFleet), block,
+        used, cap: cFleet, usedText: fmtQuote(used), capText: fmtQuote(cFleet),
+        marketExposureText: marketExposureRaw != null ? fmtQuote(marketExposureRaw) : undefined,
+        block,
       });
     }
 

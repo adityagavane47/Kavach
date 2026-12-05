@@ -4,7 +4,8 @@ import { useState } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
 import type { AgentInfo } from '@shared/events';
 import { etherscanAddr, shortAddr } from '@/lib/chain';
-import { ensAppUrl } from '@/lib/ens';
+import { ensAppUrl, parseAnalystSignal } from '@/lib/ens';
+import { useNow } from '@/lib/useKavachFeed';
 import type { FleetAgent } from '@/lib/useLiveFeed';
 import { SPRING } from '@/lib/motion';
 
@@ -49,13 +50,15 @@ function StatusPill({ status, label }: { status: AgentInfo['status']; label?: st
   );
 }
 
-function AgentRow({ a }: { a: FleetAgent }) {
+function AgentRow({ a, now }: { a: FleetAgent; now: number | null }) {
   const [contextOpen, setContextOpen] = useState(false);
+  const isAnalyst = a.name === 'analyst';
   const name = a.ens || a.name;
   const url = a.ensUrl ?? (a.ens ? ensAppUrl(a.ens) : undefined);
-  const roleText = a.live ? (a.ensRole || 'role unset') : a.role;
+  const roleText = isAnalyst ? 'analyst: no trading seat' : (a.live ? (a.ensRole || 'role unset') : a.role);
   const modelText = a.live ? (a.ensModel || 'model unset') : a.model;
   const statusLabel = a.live ? (a.ensStatus || 'unset') : a.status;
+  const signal = isAnalyst && a.live ? parseAnalystSignal(a.ensSignal, now) : null;
 
   return (
     <li className="border-t border-steel py-4 last:border-b">
@@ -76,14 +79,26 @@ function AgentRow({ a }: { a: FleetAgent }) {
       </div>
       <p className="mt-1 text-steel">{[roleText, modelText].filter(Boolean).join(', ')}</p>
       {a.live && (a.account ? (
-        <a
-          href={etherscanAddr(a.account)}
-          target="_blank"
-          rel="noreferrer"
-          className="tnum mt-1 inline-block text-steel underline underline-offset-4"
-        >
-          {shortAddr(a.account)}
-        </a>
+        <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 text-steel">
+          <a
+            href={etherscanAddr(a.account)}
+            target="_blank"
+            rel="noreferrer"
+            className="tnum underline underline-offset-4"
+          >
+            {shortAddr(a.account)}
+          </a>
+          {isAnalyst && a.ensResolver && (
+            <a
+              href={etherscanAddr(a.ensResolver)}
+              target="_blank"
+              rel="noreferrer"
+              className="tnum underline underline-offset-4"
+            >
+              resolver {shortAddr(a.ensResolver)}
+            </a>
+          )}
+        </div>
       ) : (
         <p className="mt-1 text-oxblood">No ENS addr record</p>
       ))}
@@ -102,6 +117,26 @@ function AgentRow({ a }: { a: FleetAgent }) {
               <Check />
               <span className="sr-only">ENSIP-25 registered</span>
             </span>
+          )}
+        </div>
+      )}
+      {isAnalyst && a.live && (
+        <div className="mt-2 border-l-2 border-steel pl-3 text-[15px]">
+          {signal ? (
+            <dl className="tnum grid grid-cols-[6.5rem_1fr] gap-y-0.5">
+              <dt className="text-steel">Signal</dt>
+              <dd className="font-semibold">{signal.bias}</dd>
+              <dt className="text-steel">Volatility</dt>
+              <dd>{signal.volatility}</dd>
+              <dt className="text-steel">Max size</dt>
+              <dd>{signal.maxSize}</dd>
+              <dt className="text-steel">TWAP dev</dt>
+              <dd>{signal.twapDevBps} bps</dd>
+              <dt className="text-steel">Freshness</dt>
+              <dd className="text-settled">{signal.updatedLabel}</dd>
+            </dl>
+          ) : (
+            <p className="text-steel">No current signal: traders use neutral, minimum size</p>
           )}
         </div>
       )}
@@ -146,12 +181,13 @@ function AgentRow({ a }: { a: FleetAgent }) {
 }
 
 export function FleetPanel({ agents }: { agents: FleetAgent[] }) {
+  const now = useNow();
   return (
     <section aria-labelledby="fleet-h">
       <h2 id="fleet-h" className="text-t21">Fleet</h2>
       <ul className="mt-4">
         {agents.map((a) => (
-          <AgentRow key={a.ens || a.name} a={a} />
+          <AgentRow key={a.ens || a.name} a={a} now={now} />
         ))}
         {agents.length === 0 && <li className="text-steel">Resolving fleet from ENS</li>}
       </ul>

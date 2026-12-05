@@ -1,7 +1,10 @@
 'use client';
 
+import Link from 'next/link';
+import { useRouter } from 'next/navigation';
 import { useBoundReads } from '@/lib/useBoundReads';
 import { BOUND } from '@/lib/bound';
+import { navigateWithTransition } from '@/lib/viewTransition';
 import { Ceiling } from './Ceiling';
 import { OpenFleetLink } from './OpenFleetLink';
 import { SpendBar } from './SpendBar';
@@ -9,11 +12,33 @@ import { SpendBar } from './SpendBar';
 export function Hero() {
   // Live from Config.bound() and FleetCap on Sepolia. Nothing here is hard-coded.
   const r = useBoundReads();
+  const router = useRouter();
   const amount = r.status === 'ok' ? r.amount! : r.status === 'error' ? 'unavailable' : '…';
   const hours = r.windowHours ?? BOUND.windowHours;
   return (
     <section className="px-6 pb-20 pt-8 sm:px-12 lg:pl-24 lg:pr-12">
-      <p className="font-expanded text-t21">Kavach</p>
+      <header className="flex flex-wrap items-baseline justify-between gap-4">
+        <div className="flex flex-wrap items-baseline gap-6">
+          <Link href="/" className="font-expanded text-t21">
+            Kavach
+          </Link>
+          <nav aria-label="Primary" className="flex items-center gap-5 text-t17">
+            <Link
+              href="/fleet"
+              onClick={(e) => {
+                if (e.metaKey || e.ctrlKey || e.shiftKey || e.button !== 0) return;
+                if (navigateWithTransition(router, '/fleet')) e.preventDefault();
+              }}
+              className="text-steel underline-offset-4 hover:text-ink hover:underline"
+            >
+              Fleet
+            </Link>
+            <Link href="/docs" className="text-steel underline-offset-4 hover:text-ink hover:underline">
+              Docs
+            </Link>
+          </nav>
+        </div>
+      </header>
       <div className="mt-12 grid grid-cols-1 gap-12 lg:grid-cols-12 lg:gap-8">
         <div className="min-w-0 lg:col-span-6">
           <h1 className="font-expanded text-t33 md:text-t42">

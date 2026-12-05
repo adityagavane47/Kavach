@@ -14,6 +14,7 @@ import addresses from '@shared/addresses.json';
 import routerAbiJson from '@shared/abis/KavachRouter.json';
 import configAbiJson from '@shared/abis/Config.json';
 import fleetCapAbiJson from '@shared/abis/FleetCap.json';
+import { getQuoteAtTick } from '../../../mcp/src/readcore';
 
 /**
  * Live Sepolia plumbing. Addresses and ABIs come from shared/ only (never hard-coded).
@@ -23,10 +24,91 @@ export const ROUTER = addresses.kavach.router as Address;
 export const CONFIG = addresses.kavach.config as Address;
 export const FLEET_CAP_ADDR = addresses.kavach.fleetCap as Address;
 export const GUARDIAN = addresses.accounts.guardian as Address;
+export const OWNER_EOA = (addresses.accounts.owner ?? addresses.roles?.owner) as Address;
+export const ANALYST_SIGNER = addresses.accounts.signers.analyst as Address;
+export const TRADER_ACCOUNTS = [
+  addresses.accounts.alpha as Address,
+  addresses.accounts.gamma as Address,
+  addresses.accounts.delta as Address,
+] as const;
+export const KUSDC_ADDR = addresses.tokens.kUSDC.address as Address;
+export const KWETH_ADDR = addresses.tokens.kWETH.address as Address;
+export const POOL_ADDR = addresses.pool.address as Address;
+export const POOL_FEE = addresses.pool.fee as number;
 
 export const routerAbi = routerAbiJson as unknown as Abi;
 export const configAbi = configAbiJson as unknown as Abi;
 export const fleetCapAbi = fleetCapAbiJson as unknown as Abi;
+
+export async function readOnChainGuardian(): Promise<Address> {
+  return (await publicClient.readContract({
+    address: CONFIG,
+    abi: configAbi,
+    functionName: 'guardian',
+  })) as Address;
+}
+
+const ERC20_BAL_ABI = [
+  {
+    type: 'function',
+    name: 'balanceOf',
+    stateMutability: 'view',
+    inputs: [{ name: 'account', type: 'address' }],
+    outputs: [{ name: '', type: 'uint256' }],
+  },
+] as const;
+
+const POOL_OBSERVE_ABI = [
+  {
+    type: 'function',
+    name: 'observe',
+    stateMutability: 'view',
+    inputs: [{ name: 'secondsAgos', type: 'uint32[]' }],
+    outputs: [
+      { name: 'tickCumulatives', type: 'int56[]' },
+      { name: 'secondsPerLiquidityCumulativeX128s', type: 'uint160[]' },
+    ],
+  },
+] as const;
+
+/**
+ * Sum over trader accounts (alpha, gamma, delta) of kUSDC balance + kWETH balance valued at the router's TWAP price.
+ * Returns total value in kUSDC base units (6 decimals).
+ */
+export async function readMarketExposure(twapWindowSec: number, poolAddr?: Address): Promise<bigint> {
+  const pool =
+    poolAddr && poolAddr !== '0x0000000000000000000000000000000000000000'
+      ? poolAddr
+      : POOL_ADDR;
+  const balCalls = TRADER_ACCOUNTS.flatMap((acct) => [
+    publicClient.readContract({ address: KUSDC_ADDR, abi: ERC20_BAL_ABI, functionName: 'balanceOf', args: [acct] }),
+    publicClient.readContract({ address: KWETH_ADDR, abi: ERC20_BAL_ABI, functionName: 'balanceOf', args: [acct] }),
+  ]);
+  const [bals, obs] = await Promise.all([
+    Promise.all(balCalls),
+    publicClient.readContract({
+      address: pool,
+      abi: POOL_OBSERVE_ABI,
+      functionName: 'observe',
+      args: [[twapWindowSec, 0]],
+    }),
+  ]);
+  let totalUsdc = 0n;
+  let totalWeth = 0n;
+  for (let i = 0; i < TRADER_ACCOUNTS.length; i++) {
+    totalUsdc += bals[i * 2] ?? 0n;
+    totalWeth += bals[i * 2 + 1] ?? 0n;
+  }
+  if (totalWeth === 0n) return totalUsdc;
+
+  const tickCumulatives = obs[0];
+  const delta = tickCumulatives[1]! - tickCumulatives[0]!;
+  const w = BigInt(twapWindowSec);
+  let meanTick = delta / w;
+  if (delta < 0n && delta % w !== 0n) meanTick -= 1n;
+  const wethValue = getQuoteAtTick(Number(meanTick), totalWeth, KWETH_ADDR, KUSDC_ADDR);
+  return totalUsdc + wethValue;
+}
 
 export const ENS_ROOT = addresses.ens.name;
 export const UNIVERSAL_RESOLVER = addresses.ens.universalResolver as Address;

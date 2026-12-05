@@ -1,32 +1,58 @@
 'use client';
 
 import Link from 'next/link';
-import { useRouter } from 'next/navigation';
+import { usePathname, useRouter } from 'next/navigation';
 import { useState } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
-import type { KavachEvent } from '@shared/events';
 import { ASSUMPTIONS, BOUND } from '@/lib/bound';
 import { etaCountdown, formatIst } from '@/lib/format';
 import { SPRING } from '@/lib/motion';
+import { classifyPendingRule } from '@/lib/ruleClassification';
 import { useNow } from '@/lib/useKavachFeed';
+import type { LiveBound, PendingRuleChange } from '@/lib/useLiveFeed';
+import { useWalletRole, type WalletRole } from '@/lib/useWalletRole';
 import { navigateWithTransition } from '@/lib/viewTransition';
-import type { LiveBound } from '@/lib/useLiveFeed';
-import { WalletButton } from './WalletButton';
 import { PressButton } from './Press';
+import { WalletButton } from './WalletButton';
 
-type Queued = Extract<KavachEvent, { type: 'RuleChangeQueued' }>;
-
-const BOUND_KEYS = new Set(['C_FLEET', 'S_MAX_BPS', 'PAIR']);
+const ROLE_BANNER_STYLE: Record<Exclude<WalletRole, 'disconnected'>, string> = {
+  loading: 'border-l-2 border-steel pl-3 text-steel',
+  guardian: 'border-l-2 border-settled pl-3 font-semibold text-settled',
+  owner: 'border-l-2 border-brass bg-brass/10 py-1.5 pl-3 pr-3 text-ink',
+  visitor: 'border-l-2 border-steel pl-3 text-steel',
+};
 
 /** `live` is set on the Sepolia path (Config.bound() + FleetCap); absent in ?mock=1. */
-export function Header({ pendingRule, live, feedReconnecting }: { pendingRule?: Queued; live?: LiveBound; feedReconnecting?: boolean }) {
+export function Header({
+  pendingRule,
+  live,
+  feedReconnecting,
+}: {
+  pendingRule?: PendingRuleChange;
+  live?: LiveBound;
+  feedReconnecting?: boolean;
+}) {
   const [open, setOpen] = useState(false);
+  const [exposureNoteOpen, setExposureNoteOpen] = useState(false);
   const now = useNow();
+  const pathname = usePathname();
+  const router = useRouter();
+  const { role, banner } = useWalletRole();
+
   const amount = live ? (live.amount ?? '…') : BOUND.amount;
   const hours = live ? (live.windowHours ?? 24) : BOUND.windowHours;
-  const critical = live ? !!live.critical && !!pendingRule : !!pendingRule;
+  const critical = !!live?.critical;
+  const classification = pendingRule
+    ? classifyPendingRule(pendingRule, critical)
+    : critical
+      ? classifyPendingRule({ key: 'CRITICAL', oldValue: '', newValue: '' }, true)
+      : null;
+
+  const isRed = classification?.severity === 'red';
+  const isAmber = classification?.severity === 'amber';
+  const panelBorder = isRed ? 'border-oxblood' : isAmber ? 'border-brass' : 'border-transparent';
+
   const frac = live?.cap ? Math.min(1, Number((live.used ?? 0n) * 10000n / live.cap) / 10000) : 0;
-  const router = useRouter();
 
   const etaText = pendingRule
     ? now != null && pendingRule.executableAt <= now
@@ -35,30 +61,57 @@ export function Header({ pendingRule, live, feedReconnecting }: { pendingRule?: 
         ? `Executable in ${etaCountdown(pendingRule.executableAt, now)} (${formatIst(pendingRule.executableAt)})`
         : `Executable at ${formatIst(pendingRule.executableAt)}`
     : '';
+
   return (
     <header className="border-b border-steel px-6 py-6 sm:px-12 lg:pl-24 lg:pr-12">
-      <div className="flex items-center justify-between gap-4">
-        <Link
-          href="/"
-          onClick={(e) => {
-            if (e.metaKey || e.ctrlKey || e.shiftKey || e.button !== 0) return;
-            if (navigateWithTransition(router, '/')) e.preventDefault();
-          }}
-          className="font-expanded text-t21"
-        >
-          Kavach
-        </Link>
+      <div className="flex flex-wrap items-center justify-between gap-4">
+        <div className="flex flex-wrap items-baseline gap-6">
+          <Link
+            href="/"
+            onClick={(e) => {
+              if (e.metaKey || e.ctrlKey || e.shiftKey || e.button !== 0) return;
+              if (navigateWithTransition(router, '/')) e.preventDefault();
+            }}
+            className="font-expanded text-t21"
+          >
+            Kavach
+          </Link>
+          <nav aria-label="Primary" className="flex items-center gap-5 text-t17">
+            <Link
+              href="/fleet"
+              onClick={(e) => {
+                if (e.metaKey || e.ctrlKey || e.shiftKey || e.button !== 0) return;
+                if (navigateWithTransition(router, '/fleet')) e.preventDefault();
+              }}
+              className={`underline-offset-4 hover:underline ${pathname === '/fleet' ? 'font-semibold underline' : 'text-steel hover:text-ink'}`}
+            >
+              Fleet
+            </Link>
+            <Link
+              href="/docs"
+              className={`underline-offset-4 hover:underline ${pathname === '/docs' ? 'font-semibold underline' : 'text-steel hover:text-ink'}`}
+            >
+              Docs
+            </Link>
+          </nav>
+        </div>
         <WalletButton />
       </div>
 
+      {role !== 'disconnected' && banner && (
+        <div className={`mt-4 max-w-3xl text-t17 ${ROLE_BANNER_STYLE[role]}`} role="status">
+          {banner}
+        </div>
+      )}
+
       {/* Bound panel. The border is always present (transparent) so nothing shifts when a warning appears. */}
       <div
-        className={`relative -mx-4 mt-8 max-w-3xl border-2 p-4 ${critical ? 'border-oxblood' : 'border-transparent'}`}
-        role={critical ? 'alert' : undefined}
+        className={`relative -mx-4 mt-8 max-w-3xl border-2 p-4 ${panelBorder}`}
+        role={isRed ? 'alert' : undefined}
       >
-        {/* one outward pulse when a critical rule change appears */}
+        {/* one outward pulse when a red rule change appears */}
         <AnimatePresence>
-          {pendingRule && critical && (
+          {pendingRule && isRed && (
             <motion.span
               key={`${pendingRule.key}-${pendingRule.ts}`}
               aria-hidden
@@ -122,40 +175,73 @@ export function Header({ pendingRule, live, feedReconnecting }: { pendingRule?: 
           </div>
         )}
 
+        {live?.status === 'ok' && (
+          <div className="mt-4 max-w-xl">
+            <div className="flex flex-wrap items-center gap-2">
+              <p className="tnum">
+                Market exposure (not included in the bound):{' '}
+                <span className="font-semibold">
+                  {live.marketExposureText != null ? `${live.marketExposureText} kUSDC` : '…'}
+                </span>
+              </p>
+              <button
+                type="button"
+                onClick={() => setExposureNoteOpen((o) => !o)}
+                aria-expanded={exposureNoteOpen}
+                aria-label="About market exposure"
+                title="The bound covers losses from trading through Kavach (slippage + fees). Price moves on held positions are separate, capped per agent by position caps (20,000 kUSDC / 5 kWETH)."
+                className="inline-flex h-5 w-5 items-center justify-center rounded-full border border-steel text-[13px] font-semibold text-steel hover:border-ink hover:text-ink"
+              >
+                ?
+              </button>
+            </div>
+            {exposureNoteOpen && (
+              <p className="mt-2 border-l-2 border-steel pl-3 text-steel">
+                The bound covers losses from trading through Kavach (slippage + fees). Price moves on held positions are
+                separate, capped per agent by position caps (20,000 kUSDC / 5 kWETH).
+              </p>
+            )}
+          </div>
+        )}
+
         <AnimatePresence initial={false}>
-          {pendingRule && (
-            <motion.p
+          {pendingRule && classification && (
+            <motion.div
               key="rule-warning"
-              role={critical ? undefined : 'status'}
+              role={isRed ? undefined : 'status'}
               className={
-                critical
-                  ? 'tnum mt-3 text-oxblood'
-                  : 'tnum mt-3 border-l-2 border-steel pl-3 text-ink'
+                isRed
+                  ? 'tnum mt-3 border-l-2 border-oxblood pl-3 text-oxblood'
+                  : isAmber
+                    ? 'tnum mt-3 border-l-2 border-brass bg-brass/10 py-2 pl-3 pr-3 text-ink'
+                    : 'tnum mt-3 border-l-2 border-steel pl-3 text-ink'
               }
               initial={{ opacity: 0, y: -16 }}
               animate={{ opacity: 1, y: 0 }}
               exit={{ opacity: 0, y: -16 }}
               transition={SPRING}
             >
-              {!live ? (
-                <>
-                  A rule change is waiting in the time-lock: {pendingRule.key} from {pendingRule.oldValue} to {pendingRule.newValue}.
-                  {' '}The bound above does not change unless it executes. {etaText}. The guardian can cancel it.
-                </>
-              ) : critical ? (
-                <>
-                  A rule change is waiting in the time-lock: {pendingRule.key} {pendingRule.oldValue} → {pendingRule.newValue}.
-                  {' '}It would replace the router, treasury, owner or guardian, so the bound above only holds if the guardian cancels it before it executes.
-                  {' '}{etaText}. The guardian can cancel it.
-                </>
-              ) : (
-                <>
-                  Rule change in time-lock: {pendingRule.key} {pendingRule.oldValue} → {pendingRule.newValue}.
-                  {' '}{BOUND_KEYS.has(pendingRule.key) ? 'Already reflected in the loss bound above.' : "Doesn't affect the loss bound."}
-                  {' '}{etaText}. The guardian can cancel it.
-                </>
-              )}
-            </motion.p>
+              <p>
+                <span
+                  className={
+                    isRed
+                      ? 'mr-2 inline-block bg-oxblood px-2 py-0.5 text-[15px] font-semibold text-fog'
+                      : isAmber
+                        ? 'mr-2 inline-block bg-brass px-2 py-0.5 text-[15px] font-semibold text-ink'
+                        : 'mr-2 inline-block border border-steel px-2 py-0.5 text-[15px] font-semibold text-steel'
+                  }
+                >
+                  {isRed ? 'Changes the loss bound' : isAmber ? 'Weakens assumption' : 'Neutral rule change'}
+                </span>
+                Pending rule change: <span className="font-semibold">{pendingRule.key}</span>{' '}
+                {pendingRule.oldValue} → {pendingRule.newValue}.
+              </p>
+              <p className="mt-1">
+                {classification.detail}
+                {etaText ? ` ${etaText}.` : ''}
+                {!isAmber ? ' The guardian can cancel.' : ''}
+              </p>
+            </motion.div>
           )}
         </AnimatePresence>
 

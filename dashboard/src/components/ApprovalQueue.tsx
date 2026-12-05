@@ -46,9 +46,9 @@ function CountdownRing({ h, now }: { h: Held; now: number | null }) {
  * The calldata is built here, then decoded back with the ABI, so what you read is what gets signed.
  */
 function Review({
-  action, onConfirm, onClose, busy, error, canSign,
+  action, onConfirm, onClose, busy, error, canSign, guardianAddress,
 }: {
-  action: Action; onConfirm: () => void; onClose: () => void; busy: string; error: string; canSign: boolean;
+  action: Action; onConfirm: () => void; onClose: () => void; busy: string; error: string; canSign: boolean; guardianAddress: Address;
 }) {
   const [op, setOp] = useState<Op | null>(null);
   const [opErr, setOpErr] = useState('');
@@ -73,7 +73,7 @@ function Review({
         <dt className="text-steel">Calldata</dt>
         <dd className="tnum text-steel">{data}</dd>
         <dt className="text-steel">Signer</dt>
-        <dd>guardian {shortAddr(GUARDIAN)}</dd>
+        <dd>guardian {shortAddr(guardianAddress)}</dd>
         {action.fn === 'pause' && (
           <>
             <dt className="text-steel">Effect</dt>
@@ -121,7 +121,7 @@ function Review({
 
 export function ApprovalQueue({ queue, live = false, onDone }: { queue: Held[]; live?: boolean; onDone?: () => void }) {
   const now = useNow();
-  const { ready, hint, address } = useSigner();
+  const { ready, hint, address, role, guardianAddress } = useSigner();
   const { writeContractAsync } = useWriteContract();
   const [review, setReview] = useState<Action | null>(null);
   const [busy, setBusy] = useState('');
@@ -129,9 +129,20 @@ export function ApprovalQueue({ queue, live = false, onDone }: { queue: Held[]; 
   const [sent, setSent] = useState<{ label: string; hash: string } | null>(null);
   const btn = 'rounded-ctl px-4 py-2 text-t17 font-bold disabled:cursor-not-allowed disabled:opacity-50';
 
-  const isGuardian = !live || (!!address && address.toLowerCase() === GUARDIAN.toLowerCase());
-  const canSign = ready && isGuardian;
-  const why = !ready ? `${hint} to sign as guardian.` : !isGuardian ? `Switch MetaMask to the guardian account ${shortAddr(GUARDIAN)}.` : '';
+  const activeGuardian = guardianAddress ?? GUARDIAN;
+  const isGuardian = !live || role === 'guardian';
+  const canSign = !live || (ready && isGuardian);
+  const why = !live
+    ? ''
+    : role === 'loading'
+      ? 'Checking on-chain role…'
+      : isGuardian
+        ? (!ready ? `${hint} to sign as guardian.` : '')
+        : role === 'owner'
+          ? 'Owner wallet connected (read-only here). Guardian wallet required for Approve, Cancel, or Pause.'
+          : role === 'visitor'
+            ? 'Watching as visitor (read-only). Guardian wallet required for Approve, Cancel, or Pause.'
+            : 'Connect MetaMask as guardian to approve, cancel, or pause.';
 
   const open = (a: Action) => {
     setError('');
@@ -181,16 +192,26 @@ export function ApprovalQueue({ queue, live = false, onDone }: { queue: Held[]; 
               <dt className="text-steel">Swap</dt><dd>{h.tokenIn} for {h.tokenOut}</dd>
               <dt className="text-steel">Recipient</dt><dd className="text-settled">own account</dd>
             </dl>
-            <div className="mt-3 flex gap-3">
-              <PressButton disabled={!canSign || !!busy} onClick={() => open({ fn: 'approve', opId: h.opId })} className={`${btn} bg-brass text-ink`}>
-                Approve
-              </PressButton>
-              <PressButton disabled={!canSign || !!busy} onClick={() => open({ fn: 'cancel', opId: h.opId })} className={`${btn} border border-ink`}>
-                Cancel
-              </PressButton>
-            </div>
-            {live && review && 'opId' in review && review.opId === h.opId && (
-              <Review action={review} onConfirm={send} onClose={() => setReview(null)} busy={busy} error={error} canSign={canSign} />
+            {isGuardian && (
+              <div className="mt-3 flex gap-3">
+                <PressButton disabled={!canSign || !!busy} onClick={() => open({ fn: 'approve', opId: h.opId })} className={`${btn} bg-brass text-ink`}>
+                  Approve
+                </PressButton>
+                <PressButton disabled={!canSign || !!busy} onClick={() => open({ fn: 'cancel', opId: h.opId })} className={`${btn} border border-ink`}>
+                  Cancel
+                </PressButton>
+              </div>
+            )}
+            {live && isGuardian && review && 'opId' in review && review.opId === h.opId && (
+              <Review
+                action={review}
+                onConfirm={send}
+                onClose={() => setReview(null)}
+                busy={busy}
+                error={error}
+                canSign={canSign}
+                guardianAddress={activeGuardian}
+              />
             )}
           </li>
         ))}
@@ -198,11 +219,23 @@ export function ApprovalQueue({ queue, live = false, onDone }: { queue: Held[]; 
       </ul>
 
       <div className="mt-8">
-        <PressButton disabled={!canSign || !!busy} onClick={() => open({ fn: 'pause' })} className={`${btn} w-full bg-oxblood py-3 text-fog`}>
-          Pause fleet
-        </PressButton>
-        {live && review?.fn === 'pause' && (
-          <Review action={review} onConfirm={send} onClose={() => setReview(null)} busy={busy} error={error} canSign={canSign} />
+        {isGuardian && (
+          <>
+            <PressButton disabled={!canSign || !!busy} onClick={() => open({ fn: 'pause' })} className={`${btn} w-full bg-oxblood py-3 text-fog`}>
+              Pause fleet
+            </PressButton>
+            {live && review?.fn === 'pause' && (
+              <Review
+                action={review}
+                onConfirm={send}
+                onClose={() => setReview(null)}
+                busy={busy}
+                error={error}
+                canSign={canSign}
+                guardianAddress={activeGuardian}
+              />
+            )}
+          </>
         )}
         {why && <p className="mt-2 text-steel">{why}</p>}
         {sent && (
