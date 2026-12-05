@@ -25,6 +25,7 @@ export const POOL_ABI = parseAbi([
   'function observe(uint32[] secondsAgos) view returns (int56[] tickCumulatives, uint160[] secondsPerLiquidityCumulativeX128s)',
   'function slot0() view returns (uint160 sqrtPriceX96,int24 tick,uint16,uint16,uint16,uint8,bool)',
   'function token0() view returns (address)',
+  'function liquidity() view returns (uint128)',
 ]);
 
 export function makeClient(cfg: KavachConfig): PublicClient {
@@ -74,6 +75,10 @@ export class Chain {
     return { t1, t2, sMaxBps, twapWindow: Number(twapWindow), holdPeriod, cFleet, paused };
   }
 
+  /** Config.poolFor: the allowlisted pool for (tokenIn, tokenOut, fee), or the zero address. */
+  poolFor(tokenIn: Address, tokenOut: Address, fee: number): Promise<Address> {
+    return this.cfgRead<Address>('poolFor', [tokenIn, tokenOut, fee]);
+  }
   positionCap(token: Address): Promise<bigint> {
     return this.cfgRead<bigint>('positionCap', [token]);
   }
@@ -98,6 +103,25 @@ export class Chain {
 
   balanceOf(token: Address, who: Address): Promise<bigint> {
     return this.client.readContract({ address: token, abi: ERC20_ABI, functionName: 'balanceOf', args: [who] });
+  }
+
+  allowance(token: Address, owner: Address, spender: Address): Promise<bigint> {
+    return this.client.readContract({ address: token, abi: ERC20_ABI, functionName: 'allowance', args: [owner, spender] });
+  }
+
+  poolLiquidity(): Promise<bigint> {
+    return this.client.readContract({ address: this.cfg.addresses.pool, abi: POOL_ABI, functionName: 'liquidity' }) as Promise<bigint>;
+  }
+
+  /** Cumulative ticks at each `secondsAgo` (oldest first). Throws if the pool has no observation that old. */
+  async tickCumulatives(secondsAgos: number[]): Promise<bigint[]> {
+    const [cum] = (await this.client.readContract({
+      address: this.cfg.addresses.pool,
+      abi: POOL_ABI,
+      functionName: 'observe',
+      args: [secondsAgos],
+    })) as [bigint[], bigint[]];
+    return cum;
   }
 
   async getOp(opId: bigint) {

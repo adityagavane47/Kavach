@@ -48,7 +48,11 @@ export interface KavachConfig {
     accounts: Record<TraderName, Address>;
     /** EOAs registered with the KAVACH_TRADER role on each account. */
     signers: Record<TraderName, Address>;
+    /** Analyst signer EOA: ENS writes to its own kavach.status / kavach.signal only. No Bloxchain account, no router/Config role. */
+    analystSigner?: Address;
   };
+  /** ENS read/write targets (Sepolia ENSv2). Optional: absent on a local fork. */
+  ens?: { universalResolver: Address; analystResolver?: Address; analystName: string };
   tokens: { kUSDC: TokenInfo; kWETH: TokenInfo };
   ensRoot: string;
   /** Hard value limits applied to LLM output before anything is signed. */
@@ -67,7 +71,7 @@ interface SharedAddresses {
   roles?: { owner?: Address; attacker?: Address };
   kavach?: { config: Address; fleetCap: Address; router: Address };
   accounts?: AccountsFile;
-  ens?: { name?: string };
+  ens?: { name?: string; universalResolver?: Address; resolvers?: Record<string, Address> };
 }
 
 interface AccountsFile {
@@ -80,7 +84,7 @@ interface AccountsFile {
   owner: Address;
   recovery?: Address;
   relayer: Address;
-  signers: Record<TraderName, Address>;
+  signers: Record<TraderName, Address> & { analyst?: Address };
 }
 
 function readJson<T>(path: string): T {
@@ -154,7 +158,15 @@ export function loadConfig(env: Env = process.env): KavachConfig {
       attacker: env.ATTACKER_ADDRESS ? ad(env.ATTACKER_ADDRESS as Address) : shared.roles?.attacker ? ad(shared.roles.attacker) : undefined,
       accounts: { alpha: ad(a.alpha), gamma: ad(a.gamma), delta: ad(a.delta) },
       signers: { alpha: ad(a.signers.alpha), gamma: ad(a.signers.gamma), delta: ad(a.signers.delta) },
+      analystSigner: a.signers.analyst ? ad(a.signers.analyst) : undefined,
     },
+    ens: shared.ens?.universalResolver
+      ? {
+          universalResolver: ad(shared.ens.universalResolver),
+          analystResolver: shared.ens.resolvers?.analyst ? ad(shared.ens.resolvers.analyst) : undefined,
+          analystName: `analyst.${shared.ens.name ?? 'kavach.eth'}`,
+        }
+      : undefined,
     tokens: {
       kUSDC: { symbol: 'kUSDC', address: ad(tokens.kUSDC.address), decimals: tokens.kUSDC.decimals },
       kWETH: { symbol: 'kWETH', address: ad(tokens.kWETH.address), decimals: tokens.kWETH.decimals },

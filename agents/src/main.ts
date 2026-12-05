@@ -2,12 +2,14 @@
 import { existsSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { join } from 'node:path';
+import { Analyst } from './analyst.js';
 import { Chain } from './chain.js';
 import { AGENTS_DIR, loadConfig, type TraderName } from './config.js';
 import { ATTACKS, Demo, demoLlm, priceAt, type AttackName } from './demo.js';
 import { EventFeed } from './events.js';
-import { providerFor, type LlmProvider } from './llm.js';
+import { AnthropicProvider, providerFor, type LlmProvider } from './llm.js';
 import { Risk } from './risk.js';
+import { ensSignalSource, SignalReader } from './signal.js';
 import { Signer } from './signer.js';
 import { Trader } from './traders.js';
 
@@ -26,14 +28,27 @@ signer.check(['relayer', 'risk', ...active]);
 const risk = new Risk(cfg, chain, signer, feed);
 risk.attach();
 
+// Trader-side analyst signal (read-only ENS lookup). SIGNAL=off disables it. A missing/stale/malformed record means
+// "neutral, minimum size", so traders shrink to SIGNAL_MIN_SIZE_KUSDC until the analyst publishes.
+const signals = process.env.SIGNAL === 'off' || !cfg.ens ? undefined : new SignalReader(ensSignalSource(cfg, chain.client));
+
 const traders = active.map((name) => {
   const llm: LlmProvider = cfg.demoMode ? demoLlm() : providerFor(name, process.env, (e) => feed.thought(name, `LLM fallback: ${e.message.slice(0, 100)}`));
-  return new Trader(name, cfg, chain, signer, llm, feed, cfg.demoMode ? { marketPrice: priceAt } : {});
+  return new Trader(name, cfg, chain, signer, llm, feed, { ...(cfg.demoMode ? { marketPrice: priceAt } : {}), signals });
 });
 
 await feed.start();
 const tradeEveryMs = Number(process.env.TRADE_EVERY_MS ?? 30_000);
 for (const t of traders) t.start(tradeEveryMs);
+// ANALYST=dry (compute + simulate, send nothing) | live (publishes kavach.signal). Off by default.
+const analystMode = process.env.ANALYST === 'live' ? 'live' : process.env.ANALYST === 'dry' ? 'dry' : undefined;
+let analyst: Analyst | undefined;
+if (analystMode) {
+  signer.check(['analyst']);
+  const llm = process.env.ANTHROPIC_API_KEY && !cfg.demoMode ? new AnthropicProvider(process.env.ANTHROPIC_API_KEY) : undefined;
+  analyst = new Analyst(cfg, chain, signer, feed, { mode: analystMode, llm });
+  analyst.start(Number(process.env.ANALYST_EVERY_MS ?? 300_000));
+}
 const sweep = setInterval(() => void risk.sweepExpired().catch(() => undefined), 30_000);
 
 if (cfg.demoMode) {
@@ -57,6 +72,7 @@ const shutdown = () => {
   clearInterval(sweep);
   feed.stop();
   for (const t of traders) t.stop();
+  analyst?.stop();
   process.exit(0);
 };
 process.on('SIGINT', shutdown);

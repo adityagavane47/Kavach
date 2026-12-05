@@ -9,10 +9,13 @@
     "smoke": "tsx src/smoke.ts",
     "attack": "tsx src/attack.ts",
     "tiers": "tsx src/tiers.ts",
+    "analyst": "tsx src/analystrun.ts",
+    "analyst:live": "tsx src/analystrun.ts --live",
     "demo:fleet-burst": "tsx src/fleetburst.ts",
     "demo": "DEMO_MODE=1 tsx src/main.ts",
     "typecheck": "tsc --noEmit",
-    "test": "node --import tsx --test --test-concurrency=1 test/*.test.ts"
+    "test": "node --import tsx --test --test-concurrency=1 test/*.test.ts",
+    "test:unit": "node --import tsx --test --test-concurrency=1 test/signal.test.ts test/preflight.test.ts test/trader-signal.test.ts test/dryrun.test.ts test/signer.test.ts"
   },
   "dependencies": {
     "@bloxchain/contracts": "2.0.0",

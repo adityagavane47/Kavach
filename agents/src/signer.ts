@@ -3,8 +3,9 @@
  *
  * - Trader agents (alpha/gamma/delta) hold the Bloxchain KAVACH_TRADER role: they may only SIGN a
  *   requestAndApproveExecution meta-tx for KavachRouter.propose(Trade). The relayer submits it.
+ * - analyst (ANALYST_PK) can only call setText(kavach.signal) on its OWN ENS resolver (EAC enforces it on-chain too).
  * - risk signs plain transactions (KavachRouter.approve / freeze) from its own EOA.
- * - Keys are read from process.env (ALPHA_PK, GAMMA_PK, DELTA_PK, RISK_PK, RELAYER_PK) and are never logged,
+ * - Keys are read from process.env (ALPHA_PK, GAMMA_PK, DELTA_PK, RISK_PK, RELAYER_PK, ANALYST_PK) and are never logged,
  *   returned or put in an error message. Each key is checked against the address recorded on-chain config.
  * - Local fork only (KAVACH_NETWORK=local): wallets are Anvil's unlocked dev accounts used by address; Anvil signs
  *   and no key exists anywhere.
@@ -14,8 +15,10 @@ import {
   encodeAbiParameters,
   http,
   keccak256,
+  parseAbi,
   parseAbiParameters,
   stringToHex,
+  toHex,
   toFunctionSelector,
   type Account,
   type Address,
@@ -23,6 +26,7 @@ import {
   type WalletClient,
 } from 'viem';
 import { privateKeyToAccount } from 'viem/accounts';
+import { packetToBytes } from 'viem/ens';
 import {
   GuardController,
   MetaTransactionSigner,
@@ -63,14 +67,17 @@ export interface RawCall {
   innerGas?: bigint;
 }
 
-type KeyRole = TraderName | 'risk' | 'relayer';
+type KeyRole = TraderName | 'risk' | 'relayer' | 'analyst';
 const PK_VAR: Record<KeyRole, string> = {
   alpha: 'ALPHA_PK',
   gamma: 'GAMMA_PK',
   delta: 'DELTA_PK',
   risk: 'RISK_PK',
   relayer: 'RELAYER_PK',
+  analyst: 'ANALYST_PK',
 };
+
+const RESOLVER_ABI = parseAbi(['function setText(bytes name, string key, string value)']);
 
 /** A signed relayer submission. Signing sends nothing. */
 export interface SignedMeta {
@@ -138,6 +145,10 @@ export class Signer {
     const a = this.cfg.addresses;
     if (role === 'risk') return a.risk;
     if (role === 'relayer') return a.relayer;
+    if (role === 'analyst') {
+      if (!a.analystSigner) throw new Error('accounts.signers.analyst is not in shared/addresses.json');
+      return a.analystSigner;
+    }
     return a.signers[role];
   }
 
@@ -312,6 +323,40 @@ export class Signer {
     const res = await this.io.send(signed, 'skip');
     const r = await this.io.receipt(res.hash);
     return { hash: res.hash, status: r.status, blockNumber: r.blockNumber };
+  }
+
+  // ---- analyst: ENS text record on its OWN resolver ---------------------------------------------------
+
+  private analystCall(value: string) {
+    const ens = this.cfg.ens;
+    if (!ens?.analystResolver) throw new Error('ens.resolvers.analyst is not in shared/addresses.json');
+    const w = this.wallet('analyst');
+    return {
+      w,
+      req: {
+        address: ens.analystResolver,
+        abi: RESOLVER_ABI,
+        functionName: 'setText',
+        args: [toHex(packetToBytes(ens.analystName)), 'kavach.signal', value],
+        account: w.account!,
+      },
+    };
+  }
+
+  /** Pure eth_call of setText(kavach.signal). Sends nothing; throws with the chain's revert if it would fail. */
+  async analystSimulateSignal(value: string): Promise<void> {
+    const { req } = this.analystCall(value);
+    await this.client.simulateContract(req as never);
+  }
+
+  /** Simulates, then writes kavach.signal on analyst.kavach.eth. The only thing the analyst key can do. */
+  async analystPublishSignal(value: string): Promise<Hex> {
+    const { w, req } = this.analystCall(value);
+    await this.client.simulateContract(req as never);
+    const hash = await w.writeContract({ ...req, chain: this.cfg.chain } as never);
+    const receipt = await this.client.waitForTransactionReceipt({ hash });
+    if (receipt.status !== 'success') throw new Error(`setText(kavach.signal) reverted (${hash})`);
+    return hash;
   }
 
   // ---- risk: plain EOA transactions on KavachRouter -------------------------------------------------
