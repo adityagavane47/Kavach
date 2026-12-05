@@ -9,7 +9,7 @@
  * two transports cannot drift. Only read tools exist here: propose_trade is stdio-only and is not even listed.
  * No key is read anywhere in this file.
  */
-import { decodeEventLog, type Abi, type Hex } from 'viem';
+import { decodeEventLog, recoverMessageAddress, type Abi, type Hex } from 'viem';
 import { normalize } from 'viem/ens';
 import addresses from '@shared/addresses.json';
 import {
@@ -46,6 +46,7 @@ const getTools = (): ReadTools => {
     abis: { router: routerAbi, config: configAbi, fleetCap: fleetCapAbi },
     decodeEventLog: (a) => decodeEventLog({ abi: a.abi as Abi, data: a.data, topics: a.topics as [Hex, ...Hex[]] }) as never,
     normalize,
+    recoverMessageAddress,
     coreDeployBlock: CORE_DEPLOY_BLOCK,
   });
   return tools;

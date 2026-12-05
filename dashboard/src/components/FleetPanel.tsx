@@ -114,8 +114,10 @@ function AgentRow({
     (Boolean(a.ensResolver) ||
       Boolean(a.agentContext) ||
       Boolean(a.onChainFrozen) ||
+      Boolean(a.accountConsent) ||
       typeof a.onChainTrader === 'boolean' ||
       !a.verified);
+  const ac = a.accountConsent;
 
   return (
     <li className="border-t border-steel py-4 first:border-t-0 last:border-b">
@@ -211,6 +213,48 @@ function AgentRow({
           )}
         </div>
 
+        {/* Compact operated account + consent & payment preference lines */}
+        {a.live && ac && (
+          <div className={`space-y-0.5 text-[14px] leading-snug ${dimClass}`}>
+            <p className="tnum text-steel">
+              Operates{' '}
+              {ac.operatedAddress ? (
+                <a
+                  href={etherscanAddr(ac.operatedAddress)}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="underline underline-offset-4 hover:text-ink"
+                >
+                  {shortAddr(ac.operatedAddress)}
+                </a>
+              ) : (
+                'unset'
+              )}{' '}
+              ·{' '}
+              <span className={ac.allValid ? 'font-semibold text-settled' : 'font-semibold text-oxblood'}>
+                consent {ac.allValid ? '✓' : '✗'}
+              </span>
+            </p>
+            <p className="tnum text-steel">
+              {ac.paymentSummary.valid && ac.paymentSummary.payTo ? (
+                <>
+                  Paid in {ac.paymentSummary.symbol} on {ac.paymentSummary.chainLabel} →{' '}
+                  <a
+                    href={etherscanAddr(ac.paymentSummary.payTo)}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="underline underline-offset-4 hover:text-ink"
+                  >
+                    {shortAddr(ac.paymentSummary.payTo)}
+                  </a>
+                </>
+              ) : (
+                'Payment preference unset'
+              )}
+            </p>
+          </div>
+        )}
+
         {/* Line 3b (analyst): live parsed signal always visible */}
         {isAnalyst && a.live && (
           <div className={`border-l-2 border-steel pl-2 text-[14px] leading-snug ${dimClass}`}>
@@ -270,6 +314,57 @@ function AgentRow({
                   <p className="text-oxblood">
                     Limits mismatch: {a.verifyReason ?? 'ENS limits do not match on-chain'}
                   </p>
+                )}
+                {ac && (
+                  <div className="space-y-1.5 border-t border-steel/40 pt-1.5">
+                    {!ac.allValid && ac.failures.length > 0 && (
+                      <ul className="list-disc space-y-0.5 pl-4 text-oxblood">
+                        {ac.failures.map((f) => (
+                          <li key={f}>{f}</li>
+                        ))}
+                      </ul>
+                    )}
+                    <div>
+                      <p className="font-semibold text-ink">Agent consent</p>
+                      <p className="break-words">{ac.agentConsentMessage ?? 'missing'}</p>
+                      <p className="tnum">
+                        Recovered:{' '}
+                        <span className={ac.agentConsentValid ? 'text-settled' : 'text-oxblood'}>
+                          {ac.agentRecovered ? shortAddr(ac.agentRecovered) : 'unrecoverable'}
+                        </span>
+                        {ac.expectedSigner && ` (expected ${shortAddr(ac.expectedSigner)})`}
+                      </p>
+                    </div>
+                    {ac.isTraderSeat && (
+                      <div>
+                        <p className="font-semibold text-ink">Owner consent</p>
+                        <p className="break-words">{ac.ownerConsentMessage ?? 'missing'}</p>
+                        <p className="tnum">
+                          Recovered:{' '}
+                          <span className={ac.ownerConsentValid ? 'text-settled' : 'text-oxblood'}>
+                            {ac.ownerRecovered ? shortAddr(ac.ownerRecovered) : 'unrecoverable'}
+                          </span>
+                        </p>
+                        <p className="tnum">
+                          On-chain owner():{' '}
+                          <span className={ac.onChainOwnerMatches ? 'text-settled' : 'text-oxblood'}>
+                            {ac.onChainOwner ? shortAddr(ac.onChainOwner) : 'unavailable'}{' '}
+                            {ac.onChainOwnerMatches ? '✓' : '✗'}
+                          </span>
+                        </p>
+                        <p className="tnum">
+                          hasRole(KAVACH_TRADER):{' '}
+                          <span className={ac.onChainHasTraderRole === true ? 'text-settled' : 'text-oxblood'}>
+                            {ac.onChainHasTraderRole === null
+                              ? 'unavailable'
+                              : ac.onChainHasTraderRole
+                                ? 'true ✓'
+                                : 'false ✗'}
+                          </span>
+                        </p>
+                      </div>
+                    )}
+                  </div>
                 )}
                 {a.agentContext && (
                   <p>

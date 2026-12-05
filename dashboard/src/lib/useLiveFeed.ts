@@ -12,8 +12,8 @@ import {
 } from './chain';
 import { loadEvidenceEvents } from './evidence';
 import {
-  ensAppUrl, ensName, erc8004TokenUrl, readEnsFleetCached, verifyEnsRecords,
-  type OnChainConfigSnapshot,
+  ensAppUrl, ensName, erc8004TokenUrl, readEnsFleetCached, verifyAgentAccounts, verifyEnsRecords,
+  type AccountConsentVerification, type OnChainConfigSnapshot,
 } from './ens';
 
 /** A held tier-3 trade straight from KavachRouter.getOp, in the shape the queue UI already uses. */
@@ -39,6 +39,7 @@ export type FleetAgent = AgentInfo & {
   erc8004Registered?: boolean;
   endpointWeb?: string | null;
   agentContext?: string | null;
+  accountConsent?: AccountConsentVerification;
 };
 
 export interface LiveBound {
@@ -274,7 +275,7 @@ export function useLiveFeed() {
       const ensRecords = ensSnap?.agents ?? [];
       const rootLossBound = ensSnap?.rootLossBound ?? null;
 
-      const [frozen, traders] = await Promise.all([
+      const [frozen, traders, accountConsents] = await Promise.all([
         Promise.all(
           ensRecords.map((rec) => {
             if (rec.label === 'analyst') return Promise.resolve(false);
@@ -289,6 +290,7 @@ export function useLiveFeed() {
             return rd<boolean>(CONFIG, configAbi, 'isTrader', [addr]);
           }),
         ),
+        Promise.all(ensRecords.map((rec) => verifyAgentAccounts(rec))),
       ]);
 
       const list: FleetAgent[] = [];
@@ -318,6 +320,7 @@ export function useLiveFeed() {
           erc8004Registered: rec.erc8004Registered,
           endpointWeb: rec.endpointWeb,
           agentContext: rec.agentContext,
+          accountConsent: accountConsents[i],
         });
       });
 
