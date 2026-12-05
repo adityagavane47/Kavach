@@ -7,7 +7,7 @@
  *              Writes <deployments>/11155111-accounts.json, which DeployCore reads.
  *   configure  Run after DeployCore. For each account, one guard batch, one role batch, then router approvals.
  *              Every batch and approval is a meta-tx: the OWNER signs it, the GUARDIAN (broadcaster) submits it.
- *   queue      Queue ONE Config change in Config's own 24h time-lock: --key <KEY> --value <v[,v2]>.
+ *   queue      Queue ONE Config change in Config's own 24h time-lock: --key <KEY> [--value <v[,v2]>] (UNPAUSE takes none).
  *              Owner signs the treasury meta-tx, guardian (broadcaster) submits it. Prints bound() before/after.
  *              Refuses (unless --allow-bound-change) any change that moves bound(); simulates first.
  *   execute    Config.executeChange(--id N) once eta has passed. Content was fixed at queue time and anyone may
@@ -179,7 +179,7 @@ const dryRun = flag('--dry-run');
 if (!step || !['accounts', 'configure', 'queue', 'queued', 'execute', 'demo', 'stolen-admin'].includes(step)) {
   throw new Error(
     'usage: npx tsx setup.ts <accounts|configure|demo> [--network local|sepolia] [--dry-run]\n' +
-      '       npx tsx setup.ts queue --key <KEY> --value <v[,v2]> [--allow-bound-change] [--network ..] [--dry-run]\n' +
+      '       npx tsx setup.ts queue --key <KEY> [--value <v[,v2]>] [--allow-bound-change] [--network ..] [--dry-run]\n' +
       '       npx tsx setup.ts queued --tx <hash> [--network ..]   (read-only: id/eta of a queued change)\n' +
       '       npx tsx setup.ts execute --id <N> [--network ..] [--dry-run]\n' +
       '       npx tsx setup.ts stolen-admin --network sepolia [--dry-run] [--allow-bound-change]   (npm run demo:stolen-admin)'
@@ -987,6 +987,7 @@ const CONFIG_ABI = parseAbi([
   'function changes(uint256) view returns (bytes32 key, bytes data, uint64 eta)',
   'function bound() view returns (uint256 b, bool criticalChangePending)',
   'function holdPeriod() view returns (uint256)',
+  'function paused() view returns (bool)',
   'function cFleet() view returns (uint256)',
   'function sMaxBps() view returns (uint256)',
   'function t1() view returns (uint256)',
@@ -1001,6 +1002,8 @@ const QUEUE_KEYS: Record<string, { params: string; read: (c: Ctx, cfg: Address) 
   C_FLEET: { params: 'uint256', read: (c, a) => rd(c, a, 'cFleet') },
   S_MAX_BPS: { params: 'uint256', read: (c, a) => rd(c, a, 'sMaxBps') },
   TWAP_WINDOW: { params: 'uint32', read: (c, a) => rd(c, a, 'twapWindow') },
+  // UNPAUSE takes no value: data is empty bytes (Config reverts InvalidValue on anything else).
+  UNPAUSE: { params: '', read: async (c, a) => `paused=${await c.client.readContract({ address: a, abi: CONFIG_ABI, functionName: 'paused' })}` },
   THRESHOLDS: { params: 'uint256, uint256', read: async (c, a) => `${await rd(c, a, 't1')},${await rd(c, a, 't2')}` },
 };
 async function rd(c: Ctx, address: Address, fn: 'holdPeriod' | 'cFleet' | 'sMaxBps' | 'twapWindow' | 't1' | 't2'): Promise<string> {
@@ -1044,13 +1047,18 @@ async function stepQueue(ctx: Ctx): Promise<void> {
   const key = opt('--key');
   const value = opt('--value');
   if (!key || !(key in QUEUE_KEYS)) throw new Error(`--key must be one of ${Object.keys(QUEUE_KEYS).join(', ')}`);
-  if (!value) throw new Error('--value is required (comma-separated for THRESHOLDS)');
   const def = QUEUE_KEYS[key]!;
-  const parts = value.split(',').map((v) => v.trim());
-  const abiParams = parseAbiParameters(def.params);
-  if (parts.length !== abiParams.length) throw new Error(`${key} takes ${abiParams.length} value(s)`);
-  const args = parts.map((v, i) => (abiParams[i]!.type === 'uint32' ? Number(v) : BigInt(v)));
-  const data = encodeAbiParameters(abiParams, args as never);
+  const noValue = def.params === '';
+  if (noValue && value) throw new Error(`${key} takes no --value (data is empty bytes)`);
+  if (!noValue && !value) throw new Error('--value is required (comma-separated for THRESHOLDS)');
+  const parts = noValue ? [] : value!.split(',').map((v) => v.trim());
+  let data: Hex = '0x';
+  if (!noValue) {
+    const abiParams = parseAbiParameters(def.params);
+    if (parts.length !== abiParams.length) throw new Error(`${key} takes ${abiParams.length} value(s)`);
+    const args = parts.map((v, i) => (abiParams[i]!.type === 'uint32' ? Number(v) : BigInt(v)));
+    data = encodeAbiParameters(abiParams, args as never);
+  }
   const keyHex = keyBytes32(key);
 
   section(`Queue ${key} on Config ${cfg}`);
@@ -1061,7 +1069,7 @@ async function stepQueue(ctx: Ctx): Promise<void> {
   ]);
   const eta = block.timestamp + 86400n;
   log(`current ${key}        ${await def.read(ctx, cfg)}`);
-  log(`proposed ${key}       ${value}`);
+  log(`proposed ${key}       ${noValue ? '(no value; empty data)' : value}`);
   log(`bound() now           ${b0[0]}  (critical change pending: ${b0[1]})`);
   log(`pending changes       [${pending.join(', ')}]`);
   log(`signer / submitter    owner ${ctx.roles.owner} signs, guardian ${ctx.roles.guardian} submits, as ${d.accounts.treasury}`);
