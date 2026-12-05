@@ -128,7 +128,7 @@ Rules:
 | alpha | trader | claude-haiku-5-5 (Anthropic API) | yes |
 | gamma | trader (hijacked in demo) | free OpenRouter model; fallback claude-haiku-5-5 | yes |
 | risk | co-signer for tier 2, auto-freeze | NO LLM — plain rules | yes |
-| analyst (optional) | structured trade tips | claude-sonnet-5-5 or haiku | no key |
+| analyst (optional) | structured trade tips | claude-sonnet-5-5 or haiku | ENS only: signer key, no Bloxchain account, no trading or Config role |
 | advisor (optional) | plain-English explanations | claude-haiku-5-5 | no key |
 
 - One process; each agent is a module. Only `signer.ts` touches private keys.
@@ -140,7 +140,7 @@ Rules:
 ### ENS (ens/)
 - `kavach.eth` + subnames `treasury`, `alpha`, `gamma`, `risk` (+ `analyst`, `advisor`, spawned `delta`).
 - Records: `addr`, `description`, `kavach.role`, `kavach.limits` (JSON, mirrors Config), `kavach.status`, `kavach.model`; on root: `kavach.lossBound`, `kavach.router`.
-- Agent keys may write ONLY their own `kavach.status`. Everything else: owner only.
+- Agent keys may write ONLY their own `kavach.status`. Everything else: owner only. Exception: analyst has a signer key with ENS write access to only its own kavach.status and kavach.signal; no Bloxchain account, no trading or Config role.
 - Fire = set status `fired` + revoke the agent's roles. Spawn = new key, new account, new subname, scoped role.
 
 ## Security rules (non-negotiable)
