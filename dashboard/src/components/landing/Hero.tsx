@@ -53,7 +53,17 @@ export function Hero() {
             <span className="text-t66 sm:text-t104" aria-hidden>{amount}</span>
             <span className="text-t27 sm:text-t33" aria-hidden>{BOUND.token}</span>
           </p>
-          <p className="mt-1 text-t21 text-steel">per {hours} hours</p>
+          <div className="mt-1 flex flex-wrap items-center gap-x-4 gap-y-2">
+            <p className="text-t21 text-steel">per {hours} hours</p>
+            {r.status === 'ok' && r.paused && (
+              <span
+                className="border border-oxblood bg-oxblood/10 px-2.5 py-0.5 text-t17 font-semibold text-oxblood"
+                role="status"
+              >
+                Fleet paused by guardian, resumes after time-lock
+              </span>
+            )}
+          </div>
           <SpendBar reads={r} />
           <div className="mt-10 flex flex-wrap items-center gap-x-8 gap-y-4">
             <OpenFleetLink />

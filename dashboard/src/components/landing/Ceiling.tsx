@@ -51,7 +51,7 @@ export function Ceiling({ bound }: { bound: string }) {
       <svg
         viewBox="0 0 680 324"
         role="img"
-        aria-label={`Chart of value lost over time. Four replayed attacks each rise and flatten at the bound B, ${bound}. None crosses it.`}
+        aria-label={`Illustrative chart of value lost over time. Four attack types each rise and flatten at the bound B, ${bound}. None crosses it.`}
         className="block h-auto w-full max-w-full"
       >
         {/* axes */}
@@ -146,7 +146,7 @@ export function Ceiling({ bound }: { bound: string }) {
         </g>
       </svg>
       <figcaption className="mt-3 text-t17 text-steel">
-        Value lost over time. Each red line is a replayed attack. None crosses the bound B.
+        Illustrative: each attack type is capped at the bound B.
       </figcaption>
       <ol className="mt-3 list-decimal space-y-1 pl-6 text-t17 sm:hidden">
         {ATTACKS.map((a) => (
