@@ -1,10 +1,11 @@
 'use client';
 
 import { useEffect, useState } from 'react';
-import { motion } from 'motion/react';
+import { AnimatePresence, motion, useReducedMotion } from 'motion/react';
 import { decodeFunctionData, encodeFunctionData, type Address } from 'viem';
 import { useWriteContract } from 'wagmi';
 import type { KavachEvent } from '@shared/events';
+import { SPRING } from '@/lib/motion';
 import { countdown, etherscanTx } from '@/lib/format';
 import {
   GUARDIAN, OP_STATUS, ROUTER, fmtToken, getOp, publicClient, routerAbi, shortAddr, symbolOf, etherscanAddr, type Op,
@@ -38,6 +39,23 @@ function CountdownRing({ h, now }: { h: Held; now: number | null }) {
         transition={{ duration: 1, ease: 'linear' }}
       />
     </svg>
+  );
+}
+
+/** Thin live countdown bar draining toward expiry. */
+function CountdownBar({ h, now, reduce }: { h: Held; now: number | null; reduce: boolean }) {
+  const total = Math.max(1, h.deadline - h.ts);
+  const frac = now == null ? 1 : Math.min(1, Math.max(0, (h.deadline - now) / total));
+  const color = frac < 0.2 ? 'bg-oxblood' : 'bg-brass';
+  return (
+    <div className="mt-2 h-1 w-full overflow-hidden bg-steel/25" aria-hidden>
+      <motion.div
+        className={`h-full origin-left ${color}`}
+        initial={false}
+        animate={{ scaleX: frac }}
+        transition={reduce ? { duration: 0 } : { duration: 0.9, ease: 'linear' }}
+      />
+    </div>
   );
 }
 
@@ -131,6 +149,7 @@ export function ApprovalQueue({
   onDone?: () => void;
 }) {
   const now = useNow();
+  const reduce = !!useReducedMotion();
   const { ready, hint, address, role, guardianAddress } = useSigner();
   const { writeContractAsync } = useWriteContract();
   const [review, setReview] = useState<Action | null>(null);
@@ -193,45 +212,59 @@ export function ApprovalQueue({
         </p>
       )}
       <ul className="mt-4">
-        {queue.map((h) => (
-          <li key={h.opId} className="border-t border-steel py-4 last:border-b">
-            <div className="flex items-center justify-between gap-3">
-              <span className="font-semibold">Op #{h.opId}, tier {h.tier}</span>
-              <span className="flex items-center gap-2 tnum">
-                {countdown(h.deadline, now)} left
-                <CountdownRing h={h} now={now} />
-              </span>
-            </div>
-            <dl className="mt-2 grid grid-cols-[6rem_1fr] gap-y-1">
-              <dt className="text-steel">Agent</dt>
-              <dd>{live ? <>{h.agent} <span className="tnum text-steel">{shortAddr(h.account)}</span></> : `${h.agent}.kavach.eth`}</dd>
-              <dt className="text-steel">Amount</dt><dd className="tnum">{h.amountIn} {h.tokenIn}</dd>
-              <dt className="text-steel">Swap</dt><dd>{h.tokenIn} for {h.tokenOut}</dd>
-              <dt className="text-steel">Recipient</dt><dd className="text-settled">own account</dd>
-            </dl>
-            {isGuardian && (
-              <div className="mt-3 flex gap-3">
-                <PressButton disabled={!canSign || !!busy || isPaused} onClick={() => open({ fn: 'approve', opId: h.opId })} className={`${btn} bg-brass text-ink`}>
-                  Approve
-                </PressButton>
-                <PressButton disabled={!canSign || !!busy} onClick={() => open({ fn: 'cancel', opId: h.opId })} className={`${btn} border border-ink`}>
-                  Cancel
-                </PressButton>
+        <AnimatePresence initial={false} mode="popLayout">
+          {queue.map((h) => (
+            <motion.li
+              key={h.opId}
+              layout={reduce ? false : 'position'}
+              initial={false}
+              exit={
+                reduce
+                  ? undefined
+                  : { opacity: 0, x: -36, height: 0, paddingTop: 0, paddingBottom: 0, overflow: 'hidden' }
+              }
+              transition={SPRING}
+              className="border-t border-steel py-4 last:border-b"
+            >
+              <div className="flex items-center justify-between gap-3">
+                <span className="font-semibold">Op #{h.opId}, tier {h.tier}</span>
+                <span className="flex items-center gap-2 tnum">
+                  {countdown(h.deadline, now)} left
+                  <CountdownRing h={h} now={now} />
+                </span>
               </div>
-            )}
-            {live && isGuardian && review && 'opId' in review && review.opId === h.opId && (
-              <Review
-                action={review}
-                onConfirm={send}
-                onClose={() => setReview(null)}
-                busy={busy}
-                error={error}
-                canSign={canSign}
-                guardianAddress={activeGuardian}
-              />
-            )}
-          </li>
-        ))}
+              <CountdownBar h={h} now={now} reduce={reduce} />
+              <dl className="mt-2 grid grid-cols-[6rem_1fr] gap-y-1">
+                <dt className="text-steel">Agent</dt>
+                <dd>{live ? <>{h.agent} <span className="tnum text-steel">{shortAddr(h.account)}</span></> : `${h.agent}.kavach.eth`}</dd>
+                <dt className="text-steel">Amount</dt><dd className="tnum">{h.amountIn} {h.tokenIn}</dd>
+                <dt className="text-steel">Swap</dt><dd>{h.tokenIn} for {h.tokenOut}</dd>
+                <dt className="text-steel">Recipient</dt><dd className="text-settled">own account</dd>
+              </dl>
+              {isGuardian && (
+                <div className="mt-3 flex gap-3">
+                  <PressButton disabled={!canSign || !!busy || isPaused} onClick={() => open({ fn: 'approve', opId: h.opId })} className={`${btn} bg-brass text-ink`}>
+                    Approve
+                  </PressButton>
+                  <PressButton disabled={!canSign || !!busy} onClick={() => open({ fn: 'cancel', opId: h.opId })} className={`${btn} border border-ink`}>
+                    Cancel
+                  </PressButton>
+                </div>
+              )}
+              {live && isGuardian && review && 'opId' in review && review.opId === h.opId && (
+                <Review
+                  action={review}
+                  onConfirm={send}
+                  onClose={() => setReview(null)}
+                  busy={busy}
+                  error={error}
+                  canSign={canSign}
+                  guardianAddress={activeGuardian}
+                />
+              )}
+            </motion.li>
+          ))}
+        </AnimatePresence>
         {queue.length === 0 && <li className="text-steel">No trades are waiting for you.</li>}
       </ul>
 

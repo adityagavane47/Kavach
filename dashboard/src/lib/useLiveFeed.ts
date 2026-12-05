@@ -32,6 +32,7 @@ export type FleetAgent = AgentInfo & {
   ensResolver?: Address;
   ensSignal?: string | null;
   onChainFrozen?: boolean;
+  onChainTrader?: boolean;
   verifyReason?: string;
   erc8004Id?: string;
   erc8004Url?: string;
@@ -273,13 +274,22 @@ export function useLiveFeed() {
       const ensRecords = ensSnap?.agents ?? [];
       const rootLossBound = ensSnap?.rootLossBound ?? null;
 
-      const frozen = await Promise.all(
-        ensRecords.map((rec) => {
-          if (rec.label === 'analyst') return Promise.resolve(false);
-          const addr = rec.address ?? accountOf(rec.label as KnownName);
-          return rd<boolean>(CONFIG, configAbi, 'frozen', [addr]);
-        }),
-      );
+      const [frozen, traders] = await Promise.all([
+        Promise.all(
+          ensRecords.map((rec) => {
+            if (rec.label === 'analyst') return Promise.resolve(false);
+            const addr = rec.address ?? accountOf(rec.label as KnownName);
+            return rd<boolean>(CONFIG, configAbi, 'frozen', [addr]);
+          }),
+        ),
+        Promise.all(
+          ensRecords.map((rec) => {
+            if (rec.label === 'analyst') return Promise.resolve(false);
+            const addr = rec.address ?? accountOf(rec.label as KnownName);
+            return rd<boolean>(CONFIG, configAbi, 'isTrader', [addr]);
+          }),
+        ),
+      ]);
 
       const list: FleetAgent[] = [];
       ensRecords.forEach((rec, i) => {
@@ -301,6 +311,7 @@ export function useLiveFeed() {
           ensResolver: rec.resolver,
           ensSignal: rec.signal,
           onChainFrozen: frozen[i],
+          onChainTrader: traders[i],
           verifyReason: check.reason,
           erc8004Id: rec.erc8004Id,
           erc8004Url: rec.erc8004Id ? erc8004TokenUrl(rec.erc8004Id) : undefined,

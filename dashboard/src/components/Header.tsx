@@ -3,7 +3,7 @@
 import Link from 'next/link';
 import { usePathname, useRouter } from 'next/navigation';
 import { useState } from 'react';
-import { AnimatePresence, motion } from 'motion/react';
+import { AnimatePresence, motion, useReducedMotion } from 'motion/react';
 import { ASSUMPTIONS, BOUND } from '@/lib/bound';
 import { etaCountdown, formatIst } from '@/lib/format';
 import { SPRING } from '@/lib/motion';
@@ -34,6 +34,8 @@ export function Header({
 }) {
   const [open, setOpen] = useState(false);
   const [exposureNoteOpen, setExposureNoteOpen] = useState(false);
+  const [spendFirstLoad, setSpendFirstLoad] = useState(true);
+  const reduce = !!useReducedMotion();
   const now = useNow();
   const pathname = usePathname();
   const router = useRouter();
@@ -180,10 +182,17 @@ export function Header({
               aria-valuenow={Math.round(frac * 100)}
             >
               <motion.div
-                className="h-full origin-left bg-brass"
-                initial={false}
-                animate={{ scaleX: frac }}
-                transition={SPRING}
+                className="h-full bg-brass"
+                initial={reduce ? false : { width: '0%' }}
+                animate={{ width: `${(frac * 100).toFixed(2)}%` }}
+                transition={
+                  reduce
+                    ? { duration: 0 }
+                    : { duration: spendFirstLoad ? 0.7 : 0.45, ease: [0.22, 1, 0.36, 1] }
+                }
+                onAnimationComplete={() => {
+                  if (spendFirstLoad) setSpendFirstLoad(false);
+                }}
               />
             </div>
           </div>
