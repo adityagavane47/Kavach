@@ -2,7 +2,7 @@
 import { readFileSync } from 'node:fs';
 import {
   concat, createPublicClient, encodeAbiParameters, encodeFunctionData, getCreate2Address, http, keccak256,
-  namehash, parseAbi, stringToHex, toHex, type Address, type Hex,
+  isAddress, namehash, parseAbi, stringToHex, toHex, type Address, type Hex,
 } from 'viem';
 import { sepolia } from 'viem/chains';
 import { packetToBytes } from 'viem/ens';
@@ -34,6 +34,10 @@ export const REGISTRATION_ROLE_BITMAP =
   (1n << 20n) | ((1n << 20n) << 128n) | (1n << 24n) | ((1n << 24n) << 128n) | ((1n << 28n) << 128n);
 export const STATUS_KEY = 'kavach.status';
 export const statusResource = BigInt(keccak256(toHex(STATUS_KEY)));
+/** analyst-only key: structured trade signal (data only; every consumer must validate it, never feed it to a prompt as free text). */
+export const SIGNAL_KEY = 'kavach.signal';
+export const keyResource = (key: string) => BigInt(keccak256(toHex(key)));
+export const signalResource = keyResource(SIGNAL_KEY);
 
 export const factoryAbi = parseAbi([
   'function deployProxy(address implementation, uint256 salt, bytes data)',
@@ -68,25 +72,45 @@ export const addrAbi = parseAbi(['function addr(bytes32 node, uint256 coinType) 
 // ---- names / agents
 export const dns = (name: string): Hex => toHex(packetToBytes(name));
 export const fqdn = (label: string) => (label === ROOT_LABEL ? ROOT_NAME : `${label}.${ROOT_NAME}`);
-export type Label = 'alpha' | 'gamma' | 'risk' | 'delta';
-export const AGENTS: Label[] = ['alpha', 'gamma', 'risk', 'delta'];
+export type Label = 'alpha' | 'gamma' | 'risk' | 'delta' | 'analyst';
+export const AGENTS: Label[] = ['alpha', 'gamma', 'risk', 'delta', 'analyst'];
+/** The ONLY keys an agent signer may write, and only on its own resolver instance (EAC ROLE_SET_TEXT per key). Everything else: owner only. */
+export const WRITABLE: Record<Label, string[]> = {
+  alpha: [STATUS_KEY], gamma: [STATUS_KEY], risk: [STATUS_KEY], delta: [STATUS_KEY], analyst: [STATUS_KEY, SIGNAL_KEY],
+};
+export const ALL_WRITABLE_KEYS = [...new Set(Object.values(WRITABLE).flat())];
 
-/** Key allowed to write that agent's kavach.status. risk signs with its own EOA (accounts.risk). */
-export const signerOf = (l: Label): Address => (l === 'risk' ? addrs.accounts.risk : addrs.accounts.signers[l]) as Address;
-/** Value of the `addr` record: the governed account; risk = its EOA. */
-export const addrOf = (l: Label | 'treasury'): Address => addrs.accounts[l] as Address;
+/**
+ * Key allowed to write that agent's WRITABLE keys. risk signs with its own EOA (accounts.risk).
+ * analyst: accounts.signers.analyst in shared/addresses.json; ANALYST_SIGNER (env) only for dry-run/rehearsal before that
+ * entry exists (a mismatch with addresses.json is an error). It never reads a key, only the public address.
+ */
+export const signerOf = (l: Label): Address => {
+  if (l === 'risk') return addrs.accounts.risk as Address;
+  if (l === 'analyst') {
+    const j = addrs.accounts.signers.analyst as string | undefined, e = process.env.ANALYST_SIGNER;
+    if (j && e && j.toLowerCase() !== e.toLowerCase()) throw new Error('ANALYST_SIGNER differs from shared/addresses.json accounts.signers.analyst');
+    const a = j ?? e;
+    if (!a || !isAddress(a)) throw new Error('analyst signer unknown: set accounts.signers.analyst in shared/addresses.json (or ANALYST_SIGNER=0x… for a dry run)');
+    return a as Address;
+  }
+  return addrs.accounts.signers[l] as Address;
+};
+/** Value of the `addr` record: the governed account; risk = its EOA; analyst has no governed account, so its signer EOA. */
+export const addrOf = (l: Label | 'treasury'): Address => (l === 'analyst' ? signerOf(l) : (addrs.accounts[l] as Address));
 
 export const MODEL: Record<string, string> = {
   treasury: 'none', alpha: 'claude-haiku-5-5', gamma: 'openrouter-free (fallback claude-haiku-5-5)',
-  risk: 'none (rule-based, no LLM)', delta: 'claude-haiku-5-5',
+  risk: 'none (rule-based, no LLM)', delta: 'claude-haiku-5-5', analyst: 'claude-sonnet-5-5',
 };
-export const ROLE: Record<string, string> = { treasury: 'treasury', alpha: 'trader', gamma: 'trader', risk: 'risk', delta: 'trader' };
+export const ROLE: Record<string, string> = { treasury: 'treasury', alpha: 'trader', gamma: 'trader', risk: 'risk', delta: 'trader', analyst: 'analyst' };
 export const DESC: Record<string, string> = {
   treasury: 'Kavach fleet treasury (Bloxchain governed account). Recall destination for fired agents.',
   alpha: 'Kavach trader agent alpha: Uniswap v3 swaps via KavachRouter.',
   gamma: 'Kavach trader agent gamma: Uniswap v3 swaps via KavachRouter (hijacked in the demo).',
   risk: 'Kavach risk agent: co-signs tier-2 trades, auto-freezes. Rule-based, no LLM.',
   delta: 'Kavach trader agent delta: pre-provisioned slot, spawned on demand.',
+  analyst: 'Kavach analyst agent: publishes structured trade signals (kavach.signal). Advisory only: no account, no router or Config role.',
 };
 
 // ---- read live values from Config (never hard-coded)
@@ -112,8 +136,8 @@ export const resolverSalt = (version: bigint) =>
   BigInt(hashAbi([{ type: 'bytes32' }, { type: 'address' }, { type: 'uint256' }], [keccak256(stringToHex('OwnedResolver')), OWNER, version]));
 export const REGISTRY_SALT = BigInt(hashAbi([{ type: 'bytes32' }, { type: 'bytes32' }, { type: 'uint256' }],
   [keccak256(stringToHex('UserRegistry')), namehash(ROOT_NAME), 0n]));
-/** resolver instance versions: 0 = root + treasury (owner only), 1..4 = one per agent. */
-export const VERSION: Record<string, bigint> = { root: 0n, alpha: 1n, gamma: 2n, risk: 3n, delta: 4n };
+/** resolver instance versions: 0 = root + treasury (owner only), 1..5 = one per agent. */
+export const VERSION: Record<string, bigint> = { root: 0n, alpha: 1n, gamma: 2n, risk: 3n, delta: 4n, analyst: 5n };
 
 export async function predictProxy(salt: bigint): Promise<Address> {
   const proxyLogic = await client.readContract({ address: FACTORY, abi: factoryAbi, functionName: 'proxyLogic' });
@@ -138,8 +162,9 @@ export const resolverInit = (calls: Hex[]) =>
 export const deployData = (impl: Address, salt: bigint, init: Hex) =>
   encodeFunctionData({ abi: factoryAbi, functionName: 'deployProxy', args: [impl, salt, init] });
 /** Setter calldata whose only meaningful parts are the selector + the key (name/value are ignored by the resolver). */
-export const grantStatusData = (signer: Address) =>
-  encodeFunctionData({ abi: resolverAbi, functionName: 'grantSetterRoles', args: [encodeFunctionData({ abi: resolverAbi, functionName: 'setText', args: ['0x', STATUS_KEY, ''] }), signer] });
+export const grantKeyData = (key: string, signer: Address) =>
+  encodeFunctionData({ abi: resolverAbi, functionName: 'grantSetterRoles', args: [encodeFunctionData({ abi: resolverAbi, functionName: 'setText', args: ['0x', key, ''] }), signer] });
+export const grantStatusData = (signer: Address) => grantKeyData(STATUS_KEY, signer);
 
 export const labelId = (label: string) => BigInt(keccak256(toHex(label)));
 export const short = (a: string) => `${a.slice(0, 8)}…${a.slice(-4)}`;

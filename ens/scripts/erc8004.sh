@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Registers alpha/gamma/risk/delta in the ERC-8004 IdentityRegistry and sets each agentURI to its generated registration
+# Registers alpha/gamma/risk/delta/analyst in the ERC-8004 IdentityRegistry and sets each agentURI to its generated registration
 # file (data: URI). Owner EOA owns every entry. Signs ONLY via the Foundry keystore (`cast send --account owner`).
 # Resumable: ids are kept in .plan/erc8004-ids.json; register() runs only for agents without an id.
 # Usage: ens/scripts/erc8004.sh [--dry-run]     (REHEARSE=1 + ENS_RPC=<local anvil fork> -> impersonated owner; see rehearse-8004.sh)
@@ -15,7 +15,7 @@ mkdir -p "$HERE/.plan"; [[ -f "$STATE" ]] || echo '{}' > "$STATE"
 cd "$HERE"; npx --no-install tsx src/erc8004.ts || { echo "registry check failed"; exit 1; }
 REG=0x8004A818BFB912233c491871b3d84c89A494BD9e
 if (( REHEARSE )); then SIGN=(--unlocked --from "$OWNER"); else SIGN=(--account "$ACCOUNT"); fi
-if (( ! DRY && ! REHEARSE )); then read -r -p "Send up to 8 tx from keystore '$ACCOUNT' on chain $CHAIN_ID? type 'yes': " A; [[ "$A" == yes ]] || exit 1; fi
+if (( ! DRY && ! REHEARSE )); then read -r -p "Send up to 10 tx from keystore '$ACCOUNT' on chain $CHAIN_ID? type 'yes': " A; [[ "$A" == yes ]] || exit 1; fi
 py() { python3 -I -c "$@"; }
 send() { # send <to> <sig> <args...>  -> prints receipt json; aborts on wrong signer / failure
   local OUT; OUT=$(cast send --rpc-url "$RPC" "${SIGN[@]}" --json "$@")
@@ -23,7 +23,7 @@ send() { # send <to> <sig> <args...>  -> prints receipt json; aborts on wrong si
   echo "$OUT"
 }
 REGTOPIC=$(cast keccak "Registered(uint256,string,address)")
-for A in alpha gamma risk delta; do
+for A in alpha gamma risk delta analyst; do
   ID=$(py 'import json,sys; print(json.load(open(sys.argv[1])).get(sys.argv[2],""))' "$STATE" "$A")
   if [[ -z "$ID" ]]; then
     if (( DRY )); then echo "[dry-run] cast send --account $ACCOUNT $REG 'register()'   # $A -> new agentId"; ID="<id>"

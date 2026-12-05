@@ -49,6 +49,21 @@ npx tsx src/record-addresses.ts --erc8004           # writes shared/addresses.js
 ```
 After the ids are in `shared/addresses.json`, `plan.ts`, `verify.ts` and `revert-test.ts` pick them up with no env var.
 
+## analyst.kavach.eth (advisory agent, no value path)
+`analyst` has its own PermissionedResolver (version 5), a signer EOA (public address in `shared/addresses.json` `accounts.signers.analyst`; the key lives only in `agents/.env`),
+and **no** Bloxchain account, Config role or router role. Its `addr` record is the signer. EAC: the analyst signer holds `ROLE_SET_TEXT` on exactly two keys of its OWN resolver,
+`kavach.status` and `kavach.signal`. Nothing else, nowhere else (verify.ts + revert-test.ts prove it, including that no other agent signer can write the analyst's `kavach.signal`).
+`kavach.signal` is untrusted data: anything that reads it must validate against a fixed schema and never pass its text into a trader prompt.
+```bash
+export DASHBOARD_URL=https://<public dashboard>
+export ANALYST_SIGNER=0x<analyst signer>   # only until accounts.signers.analyst is in shared/addresses.json (must match it afterwards)
+npm run plan && ./scripts/apply.sh --dry-run        # read-only
+./scripts/erc8004.sh                                # register() + setAgentURI for analyst only (others are already done, no tx)
+ENS_ERC8004_IDS=.plan/erc8004-ids.json ./scripts/apply.sh   # deploy resolver, register subname, grant status+signal, ENSIP-25/26 records
+npx tsx src/record-addresses.ts && npx tsx src/record-addresses.ts --erc8004   # resolvers.analyst, signers.analyst, agentIds.analyst
+./scripts/status.sh fire analyst                    # status=fired + revoke BOTH roles
+```
+
 ## TODO
 - [ ] Demo prep: script where alpha's signer sends ONE real `setText` on gamma's name that reverts (fund the signer first).
 - [ ] Renew before expiry (registered for 1 year; grace period is 28 days).

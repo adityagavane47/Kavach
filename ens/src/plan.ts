@@ -6,8 +6,8 @@ import { encodeFunctionData, zeroAddress, type Address, type Hex } from 'viem';
 import {
   AGENTS, DESC, FACTORY, MODEL, OWNER, REGISTRATION_ROLE_BITMAP, REGISTRY_SALT, RESOLVER_IMPL, ROLE, ROLE_SET_SUBREGISTRY,
   ROLE_SET_RESOLVER, ROLE_SET_TEXT, ROOT_LABEL, USER_REGISTRY_IMPL, VERSION, ALL_ROLES, ETH_REGISTRY, addrOf, client, deployData,
-  fqdn, grantStatusData, labelId, predictProxy, readConfig, recordCalls, registryAbi, resolverAbi, resolverInit, resolverSalt,
-  signerOf, statusResource, short, addrs, dns, textAbi, type Records,
+  fqdn, labelId, predictProxy, readConfig, recordCalls, registryAbi, resolverAbi, resolverInit, resolverSalt,
+  signerOf, keyResource, grantKeyData, WRITABLE, short, addrs, dns, textAbi, type Records,
 } from './lib.js';
 import { CONTEXT_KEY, REGISTRATION_VALUE, WEB_ENDPOINT_KEY, agentContext, agentIds, dashboardUrl, registrationKey } from './agent-meta.js';
 import { decodeFunctionResult, namehash } from 'viem';
@@ -95,12 +95,14 @@ async function main() {
       encodeFunctionData({ abi: registryAbi, functionName: 'setResolver', args: [id, rRoot] }), 'depends');
   }
 
-  // ---- 5. EAC: each agent signer may write ONLY kavach.status, ONLY on its own resolver instance
+  // ---- 5. EAC: each agent signer may write ONLY its WRITABLE keys (status; analyst also signal), ONLY on its own resolver instance
   for (const l of AGENTS) {
     const r = resolverOf[l]!;
-    let granted = false;
-    if (await hasCode(r)) granted = await client.readContract({ address: r, abi: resolverAbi, functionName: 'hasRoles', args: [statusResource, ROLE_SET_TEXT, signerOf(l)] });
-    if (!granted) add(`${short(r)}.grantSetterRoles(setText "kavach.status", ${l} signer ${short(signerOf(l))})`, r, grantStatusData(signerOf(l)), 'depends');
+    for (const key of WRITABLE[l]) {
+      let granted = false;
+      if (await hasCode(r)) granted = await client.readContract({ address: r, abi: resolverAbi, functionName: 'hasRoles', args: [keyResource(key), ROLE_SET_TEXT, signerOf(l)] });
+      if (!granted) add(`${short(r)}.grantSetterRoles(setText "${key}", ${l} signer ${short(signerOf(l))})`, r, grantKeyData(key, signerOf(l)), 'depends');
+    }
   }
 
   // ---- 6. standard agent records (ENSIP-26 agent-context / agent-endpoint[web], ENSIP-25 agent-registration[...]); owner-only writes.

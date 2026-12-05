@@ -11,7 +11,7 @@ const dashOrPlaceholder = () => dashboardUrl() ?? 'https://DASHBOARD_URL.unset.i
 
 if (process.argv[2] === 'uri') {
   const l = process.argv[3] as Label, id = process.argv[4]!;
-  if (!AGENTS.includes(l) || !/^\d+$/.test(id)) { console.error('usage: uri <alpha|gamma|risk|delta> <id>'); process.exit(1); }
+  if (!AGENTS.includes(l) || !/^\d+$/.test(id)) { console.error('usage: uri <alpha|gamma|risk|delta|analyst> <id>'); process.exit(1); }
   const d = dashboardUrl(); if (!d) { console.error('DASHBOARD_URL is not set'); process.exit(1); }
   console.log(toDataUri(registrationFile(l, id, d)));
   process.exit(0);

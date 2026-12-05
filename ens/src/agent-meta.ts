@@ -63,6 +63,7 @@ const WHAT: Record<string, string> = {
   gamma: 'Proposes Uniswap v3 swaps (kUSDC/kWETH) through KavachRouter from its Bloxchain governed account. Its model is intentionally exposed to prompt injection in the demo.',
   risk: 'Co-signs tier-2 trades and auto-freezes accounts after 3 rejected attempts in 10 minutes. Rule-based, no LLM.',
   delta: 'Pre-provisioned trader slot. Inactive until the guardian activates it on Config; then it proposes swaps like alpha/gamma.',
+  analyst: 'Publishes structured trade signals to its own kavach.signal record (data only; consumers must validate it). It has no governed account and no Router or Config role, so it cannot move value.',
 };
 
 /** ENSIP-26 agent-context (Markdown). Limits mirror Config at the time of writing; the live source of truth is kavach.limits. */
@@ -74,7 +75,9 @@ export function agentContext(l: Label, cfg: LiveConfig, dash: string, agentId?: 
     '',
     `- Role: ${ROLE[l]} | Model: ${MODEL[l]} | Status: live in the kavach.status record`,
     `- What it does: ${WHAT[l]}`,
-    `- Governed account (${addrs.chainId === 11155111 ? 'Sepolia' : `chain ${addrs.chainId}`}): ${getAddress(addrOf(l))}`,
+    l === 'analyst'
+      ? `- Signer (${addrs.chainId === 11155111 ? 'Sepolia' : `chain ${addrs.chainId}`}, no governed account): ${getAddress(addrOf(l))}. Writes only its own kavach.status and kavach.signal.`
+      : `- Governed account (${addrs.chainId === 11155111 ? 'Sepolia' : `chain ${addrs.chainId}`}): ${getAddress(addrOf(l))}`,
     `- KavachRouter: ${router}`,
     `- Limits (enforced on-chain by Config/FleetCap, time-locked 24h; live copy in kavach.limits): fleet cap ${kusdc(cfg.cFleet)} per 24h shared by all agents; trades under ${kusdc(cfg.t1)} execute, up to ${kusdc(cfg.t2)} need risk co-sign, above that need the guardian; max slippage ${Number(cfg.sMaxBps) / 100}% vs TWAP.`,
     `- Cannot: choose a recipient (always its own account), change rules without the 24h time-lock, or exceed the fleet cap. Max fleet loss in 24h: ${kusdc(cfg.bound)} (kavach.eth kavach.lossBound).`,

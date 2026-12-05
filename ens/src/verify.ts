@@ -1,9 +1,10 @@
 // Read-only check of the finished setup: resolvers, records (read back through each name's resolver and, if viem
 // supports it, through the ENSv2 Universal Resolver), and the role matrix. Exit code 1 on any mismatch.
-import { encodeFunctionData, decodeFunctionResult, keccak256, namehash, toHex, zeroAddress, type Address } from 'viem';
+import { encodeFunctionData, decodeFunctionResult, namehash, zeroAddress, type Address } from 'viem';
 import {
-  AGENTS, DESC, OWNER, MODEL, ROLE, ROLE_SET_TEXT, ROOT_LABEL, VERSION, ETH_REGISTRY, addrOf, addrAbi, addrs, client, dns, fqdn,
-  predictProxy, readConfig, registryAbi, resolverAbi, resolverSalt, signerOf, statusResource, textAbi, REGISTRY_SALT, short, type Label,
+  AGENTS, DESC, OWNER, MODEL, ROLE, ROLE_SET_TEXT, ROLE_SET_RESOLVER, ROLE_SET_SUBREGISTRY, ROOT_LABEL, VERSION, ETH_REGISTRY, WRITABLE,
+  ALL_WRITABLE_KEYS, addrOf, addrAbi, addrs, client, dns, fqdn, keyResource, labelId,
+  predictProxy, readConfig, registryAbi, resolverAbi, resolverSalt, signerOf, textAbi, REGISTRY_SALT, short, type Label,
 } from './lib.js';
 import { CONTEXT_KEY, REGISTRATION_VALUE, REGISTRY, WEB_ENDPOINT_KEY, agentContext, agentIds, dashboardUrl, fromDataUri, registrationKey, identityAbi } from './agent-meta.js';
 
@@ -48,23 +49,44 @@ for (const l of ['treasury', ...AGENTS] as const) {
   check((await addrVia(r, n)) === addrOf(l).toLowerCase(), `${n} addr = ${addrOf(l)}`);
 }
 
-// role matrix: signer X holds SET_TEXT[kavach.status] on resolver Y  <=>  X is Y's own agent; nobody but owner has root roles
-for (const x of AGENTS) for (const y of AGENTS) {
-  const has = await client.readContract({ address: resolverOf[y]!, abi: resolverAbi, functionName: 'hasRoles', args: [statusResource, ROLE_SET_TEXT, signerOf(x)] });
-  check(has === (x === y), `${x} signer ${has ? 'CAN' : 'cannot'} write kavach.status on ${y}'s resolver`);
+// role matrix: signer X holds SET_TEXT[key] on resolver Y  <=>  X is Y's own agent AND key is one of X's WRITABLE keys
+// (every agent: kavach.status; analyst: also kavach.signal). Nobody but the owner has root roles, on any resolver incl. the root one.
+for (const x of AGENTS) for (const y of AGENTS) for (const k of ALL_WRITABLE_KEYS) {
+  const has = await client.readContract({ address: resolverOf[y]!, abi: resolverAbi, functionName: 'hasRoles', args: [keyResource(k), ROLE_SET_TEXT, signerOf(x)] });
+  check(has === (x === y && WRITABLE[x].includes(k)), `${x} signer ${has ? 'CAN' : 'cannot'} write ${k} on ${y}'s resolver`);
 }
-for (const x of AGENTS) for (const y of [...AGENTS]) {
-  const root = await client.readContract({ address: resolverOf[y]!, abi: resolverAbi, functionName: 'hasRootRoles', args: [ROLE_SET_TEXT, signerOf(x)] });
-  check(!root, `${x} signer has no root SET_TEXT on ${y}'s resolver`);
+for (const x of AGENTS) for (const [yn, yr] of [...AGENTS.map((y) => [y, resolverOf[y]!] as const), ['kavach/treasury (root)', rRoot] as const]) {
+  const root = await client.readContract({ address: yr, abi: resolverAbi, functionName: 'hasRootRoles', args: [ROLE_SET_TEXT, signerOf(x)] });
+  check(!root, `${x} signer has no root SET_TEXT on ${yn}'s resolver`);
+  if (yr === rRoot) for (const k of ALL_WRITABLE_KEYS) {
+    const h = await client.readContract({ address: yr, abi: resolverAbi, functionName: 'hasRoles', args: [keyResource(k), ROLE_SET_TEXT, signerOf(x)] });
+    check(!h, `${x} signer cannot write ${k} on the root resolver`);
+  }
+}
+// analyst: no write on any owner-only key of ANY resolver, and no role on the registries (name ownership / resolver / subregistry)
+{
+  const a = signerOf('analyst');
+  const ownerKeys = ['description', 'kavach.role', 'kavach.model', 'kavach.limits', 'kavach.router', 'kavach.lossBound'];
+  for (const [yn, yr] of [...AGENTS.map((y) => [y, resolverOf[y]!] as const), ['root', rRoot] as const]) for (const k of ownerKeys) {
+    const h = await client.readContract({ address: yr, abi: resolverAbi, functionName: 'hasRoles', args: [keyResource(k), ROLE_SET_TEXT, a] });
+    check(!h, `analyst signer cannot write owner-only ${k} on ${yn}'s resolver`);
+  }
+  for (const [rn, reg, labels] of [['ETHRegistry', ETH_REGISTRY, [ROOT_LABEL]], ['UserRegistry', userRegistry, ['treasury', ...AGENTS]]] as const) for (const l of labels) for (const [rl, role] of [['SET_RESOLVER', ROLE_SET_RESOLVER], ['SET_SUBREGISTRY', ROLE_SET_SUBREGISTRY]] as const) {
+    const h = await client.readContract({ address: reg, abi: registryAbi, functionName: 'hasRoles', args: [labelId(l), role, a] }).catch(() => false);
+    check(!h, `analyst signer has no ${rl} on ${l} in ${rn}`);
+  }
+  check(a.toLowerCase() !== OWNER.toLowerCase() && !AGENTS.filter((x) => x !== 'analyst').some((x) => signerOf(x).toLowerCase() === a.toLowerCase()), 'analyst signer is distinct from owner and every other agent signer');
 }
 // ---- standard agent records: ENSIP-26 (agent-context, agent-endpoint[web]), ENSIP-25 (agent-registration[..][id]) + ERC-8004 entries
 const ids = agentIds(), dash = dashboardUrl();
 const stdKeys = (l: Label) => [CONTEXT_KEY, WEB_ENDPOINT_KEY, ...(ids[l] ? [registrationKey(ids[l]!)] : [])];
-if (!AGENTS.every((l) => ids[l])) console.log('\nskip ERC-8004 / ENSIP-25/26 checks: no agent ids in shared/addresses.json ens.erc8004 (or ENS_ERC8004_IDS)');
+const withIds = AGENTS.filter((l) => ids[l]);
+if (!withIds.length) console.log('\nskip ERC-8004 / ENSIP-25/26 checks: no agent ids in shared/addresses.json ens.erc8004 (or ENS_ERC8004_IDS)');
 else {
+  for (const l of AGENTS.filter((x) => !ids[x])) check(false, `${fqdn(l)} has no ERC-8004 id yet (shared/addresses.json ens.erc8004.agentIds.${l})`);
   console.log('\n-- ERC-8004 + ENSIP-25/26');
   if (!dash) console.log('note: DASHBOARD_URL unset -> agent-context/endpoint are checked for presence only, not exact value');
-  for (const l of AGENTS) {
+  for (const l of withIds) {
     const id = ids[l]!, r = resolverOf[l]!, n = fqdn(l);
     const [ctx, web, reg] = await Promise.all([CONTEXT_KEY, WEB_ENDPOINT_KEY, registrationKey(id)].map((k) => textVia(r, n, k)));
     check(dash ? ctx === agentContext(l, cfg.raw, dash, id) : !!ctx?.includes(n), `${n} agent-context ${dash ? '= generated text' : 'present'} (${ctx?.length} chars)`);
@@ -81,7 +103,7 @@ else {
   }
   // nobody but the owner may write ANY of these keys: no agent signer holds SET_TEXT on their resources (own or other resolver), nor root-level
   for (const x of AGENTS) for (const y of AGENTS) for (const k of stdKeys(y)) {
-    const res = BigInt(keccak256(toHex(k)));
+    const res = keyResource(k);
     const has = await client.readContract({ address: resolverOf[y]!, abi: resolverAbi, functionName: 'hasRoles', args: [res, ROLE_SET_TEXT, signerOf(x)] });
     check(!has, `${x} signer cannot write ${k.length > 40 ? k.slice(0, 22) + '…' : k} on ${y}'s resolver`);
   }
@@ -96,7 +118,7 @@ try {
     const st = await ur.getEnsText({ name: fqdn(l), key: 'kavach.status' });
     check(st === (l === 'delta' ? 'inactive' : 'active'), `Universal Resolver: ${fqdn(l)} kavach.status = ${st}`);
   }
-  if (AGENTS.every((l) => ids[l])) for (const l of AGENTS) {
+  for (const l of withIds) {
     const id = ids[l]!;
     for (const k of [CONTEXT_KEY, WEB_ENDPOINT_KEY, registrationKey(id)]) {
       const v = await ur.getEnsText({ name: fqdn(l), key: k });
