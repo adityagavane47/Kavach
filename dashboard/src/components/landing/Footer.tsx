@@ -1,6 +1,7 @@
 import Link from 'next/link';
 
 const REPO_URL = 'https://github.com/adityagavane47/Kavach';
+const AUTHOR_GITHUB_URL = 'https://github.com/adityagavane47';
 
 export function Footer() {
   return (
@@ -17,6 +18,17 @@ export function Footer() {
         </Link>
       </div>
       <p className="mt-3 text-steel">Unaudited hackathon code. Ethereum Sepolia.</p>
+      <p className="mt-1 text-steel">
+        Built by Aditya Gavane ·{' '}
+        <a
+          href={AUTHOR_GITHUB_URL}
+          className="underline underline-offset-4 hover:text-ink"
+          target="_blank"
+          rel="noreferrer"
+        >
+          GitHub
+        </a>
+      </p>
     </footer>
   );
 }
