@@ -54,7 +54,8 @@
       "alpha": "0x9D71a26B8DF15A9A1cB73201EB96B3B3F87cFe89",
       "gamma": "0xf2313a7DaFE0ab85CE1b382Df29176D7B86cDD22",
       "risk": "0xEc64A0e31E2962c693C53B3001ee185A03535049",
-      "delta": "0xBF6C7D0243aD77F866215e04a9AD32394DcB07F2"
+      "delta": "0xBF6C7D0243aD77F866215e04a9AD32394DcB07F2",
+      "analyst": "0xE6576C9ec80373f6a5150a71ca936d8433704ee5"
     },
     "erc8004": {
       "registry": "0x8004A818BFB912233c491871b3d84c89A494BD9e",
@@ -63,7 +64,8 @@
         "alpha": "11613",
         "gamma": "11614",
         "risk": "11615",
-        "delta": "11616"
+        "delta": "11616",
+        "analyst": "11669"
       },
       "recordKeys": {
         "context": "agent-context",
