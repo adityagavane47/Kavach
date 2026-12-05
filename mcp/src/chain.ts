@@ -2,7 +2,7 @@
 import { readFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { createPublicClient, decodeEventLog, http, type Abi, type PublicClient } from 'viem';
+import { createPublicClient, decodeEventLog, http, recoverMessageAddress, type Abi, type PublicClient } from 'viem';
 import { sepolia } from 'viem/chains';
 import { normalize } from 'viem/ens';
 import { createReadTools, type CoreDeps, type Hex, type SharedAddresses } from './readcore.js';
@@ -38,6 +38,7 @@ export const deps: CoreDeps = {
   abis: { router: ROUTER_ABI, config: CONFIG_ABI, fleetCap: FLEETCAP_ABI },
   decodeEventLog: (a) => decodeEventLog({ abi: a.abi as Abi, data: a.data, topics: a.topics as [Hex, ...Hex[]] }) as any,
   normalize,
+  recoverMessageAddress: (a) => recoverMessageAddress({ message: a.message, signature: a.signature }),
   coreDeployBlock: CORE_DEPLOY_BLOCK,
 };
 

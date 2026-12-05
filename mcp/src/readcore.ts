@@ -63,6 +63,11 @@ export interface CoreDeps {
   abis: { router: unknown; config: unknown; fleetCap: unknown };
   decodeEventLog(a: { abi: unknown; data: Hex; topics: readonly Hex[] }): { eventName?: string; args?: unknown };
   normalize(name: string): string;
+  /**
+   * OPTIONAL: EIP-191 signer recovery (viem recoverMessageAddress). When absent (e.g. a host that has not wired it),
+   * get_fleet reports consent as "unverifiable" instead of trusting the record.
+   */
+  recoverMessageAddress?(a: { message: string; signature: Hex }): Promise<string>;
   /** First block worth scanning for activity (the core deployment). */
   coreDeployBlock: bigint;
 }
@@ -98,7 +103,7 @@ export const READ_TOOLS: ToolDef[] = [
   {
     name: 'get_fleet',
     description:
-      'The agents in the fleet: ENS name, kavach.status / kavach.role / kavach.model records (via the ENS Universal Resolver), resolved address, ERC-8004 id and ENSIP-25 registration flag, plus on-chain trader/frozen state of the governed account.',
+      'The agents in the fleet: ENS name, kavach.status / kavach.role / kavach.model records (via the ENS Universal Resolver), resolved address, ERC-8004 id and ENSIP-25 registration flag, plus on-chain trader/frozen state of the governed account. Also each agent\'s operated accounts (kavach.accounts), its signed-consent check (signatures RECOVERED LIVE and compared with addresses.json and, for trader accounts, the on-chain owner and KAVACH_TRADER role; never trusted from the record) and its payment preference (kavach.paymentPreference).',
     inputSchema: NO_ARGS,
     annotations: RO,
   },
@@ -399,7 +404,7 @@ export function createReadTools(deps: CoreDeps) {
   }
 
   // ---- get_fleet
-  const AGENT_LABELS = ['alpha', 'gamma', 'delta', 'risk'];
+  const AGENT_LABELS = ['alpha', 'gamma', 'delta', 'risk', 'analyst'];
   const ensName = (label: string) => `${label}.${A.ens.name}`;
   const settle = async <T>(p: Promise<T>): Promise<{ v: T | null; err?: string }> => {
     try {
@@ -408,6 +413,112 @@ export function createReadTools(deps: CoreDeps) {
       return { v: null, err: String((e as { shortMessage?: string }).shortMessage ?? (e as Error).message).slice(0, 160) };
     }
   };
+
+  // ---- consent / accounts / payment (recomputed live; records are only inputs)
+  /** keccak256("KAVACH_TRADER"): the Bloxchain role the agent EOA holds on its governed account. */
+  const TRADER_ROLE_HASH = '0xc1ae1932fef295d586bbb6da342be9b4018da93be76a4d70c3a1caae0be2dbce';
+  const ACCOUNT_ABI = [
+    { type: 'function', name: 'owner', stateMutability: 'view', inputs: [], outputs: [{ type: 'address' }] },
+    { type: 'function', name: 'hasRole', stateMutability: 'view', inputs: [{ type: 'bytes32' }, { type: 'address' }], outputs: [{ type: 'bool' }] },
+  ] as const;
+  const eq = (a?: string | null, b?: string | null) => !!a && !!b && a.toLowerCase() === b.toLowerCase();
+  const parseJson = (v: string | null): any => {
+    try {
+      return v ? JSON.parse(v) : null;
+    } catch {
+      return null;
+    }
+  };
+  const CONSENT_KEYS = {
+    accounts: 'kavach.accounts',
+    consent: 'kavach.accounts.consent',
+    consentMessage: 'kavach.accounts.consentMessage',
+    ownerConsent: 'kavach.accounts.ownerConsent',
+    ownerConsentMessage: 'kavach.accounts.ownerConsentMessage',
+    payment: 'kavach.paymentPreference',
+  } as const;
+
+  async function recoverOrNull(message: string | null, signature: string | null): Promise<string | null> {
+    if (!message || !signature || !deps.recoverMessageAddress) return null;
+    try {
+      return await deps.recoverMessageAddress({ message, signature: signature as Hex });
+    } catch {
+      return null;
+    }
+  }
+
+  async function operated(label: string, ens: string, t: Record<keyof typeof CONSENT_KEYS, string | null>) {
+    const accts = A.accounts as Record<string, any>;
+    const isTraderSeat = (TRADERS as readonly string[]).includes(label);
+    const signer: string | undefined = isTraderSeat || label === 'analyst' ? accts.signers?.[label] : accts[label]; // risk: its EOA is accounts.risk
+    const account: string | undefined = isTraderSeat ? accts[label] : signer; // risk: signer EOA only (no governed account)
+    const chainCaip = `eip155:${A.chainId}`;
+    const list = parseJson(t.accounts);
+    const accountsMatch =
+      Array.isArray(list) && list.length === 1 && list[0]?.chain === chainCaip && eq(list[0]?.address, account) &&
+      list[0]?.role === (isTraderSeat ? 'trader-account' : 'signer-eoa');
+
+    // agent consent: message must be the exact sentence for (signer, account, name); signature must recover to the signer
+    const m = /^I, (0x[0-9a-fA-F]{40}), operate (0x[0-9a-fA-F]{40}) on (eip155:\d+) for (\S+)\. Issued (\d{4}-\d{2}-\d{2})\.$/.exec(t.consentMessage ?? '');
+    const msgOk = !!m && eq(m[1], signer) && eq(m[2], account) && m[3] === chainCaip && m[4] === ens;
+    const recovered = await recoverOrNull(t.consentMessage, t.consent);
+    const agentOk = msgOk && eq(recovered, signer);
+
+    // owner consent (trader accounts only). Bloxchain 2.0.0 accounts do not implement ERC-1271, so the account itself cannot sign.
+    let owner: any = null;
+    if (isTraderSeat && account && signer) {
+      const om = /^I, (0x[0-9a-fA-F]{40}), own (0x[0-9a-fA-F]{40}) on (eip155:\d+) and authorize (0x[0-9a-fA-F]{40}) to operate it as trader for (\S+)\. Issued (\d{4}-\d{2}-\d{2})\.$/.exec(t.ownerConsentMessage ?? '');
+      const oMsgOk = !!om && eq(om[1], accts.owner as string) && eq(om[2], account) && om[3] === chainCaip && eq(om[4], signer) && om[5] === ens && om[6] === m?.[5];
+      const oRec = await recoverOrNull(t.ownerConsentMessage, t.ownerConsent);
+      const [accOwner, hasRole] = await Promise.all([
+        settle(client.readContract({ address: account, abi: ACCOUNT_ABI, functionName: 'owner' }) as Promise<string>),
+        settle(client.readContract({ address: account, abi: ACCOUNT_ABI, functionName: 'hasRole', args: [TRADER_ROLE_HASH, signer] }) as Promise<boolean>),
+      ]);
+      owner = {
+        message: t.ownerConsentMessage,
+        signature: t.ownerConsent,
+        recoveredSigner: oRec,
+        expectedSigner: accts.owner,
+        messageMatches: oMsgOk,
+        valid: oMsgOk && eq(oRec, accts.owner as string),
+        onChain: {
+          accountOwner: accOwner.v,
+          ownerMatches: eq(accOwner.v, accts.owner as string),
+          signerHoldsTraderRole: hasRole.v,
+        },
+      };
+    }
+    const verified =
+      accountsMatch && agentOk && (!isTraderSeat || (owner?.valid && owner.onChain.ownerMatches && owner.onChain.signerHoldsTraderRole === true));
+
+    const pay = parseJson(t.payment);
+    const payValid =
+      !!pay && Array.isArray(pay.chains) && pay.chains.length > 0 && pay.chains.every((c: unknown) => typeof c === 'string' && /^eip155:\d+$/.test(c)) &&
+      Array.isArray(pay.assets) && pay.assets.length > 0 && pay.assets.every((a: any) => typeof a?.symbol === 'string' && /^0x[0-9a-fA-F]{40}$/.test(a?.address ?? ''));
+    return {
+      accounts: {
+        listed: list,
+        matchesAddressesJson: accountsMatch,
+        note: isTraderSeat ? undefined : 'no Bloxchain governed account: this agent operates with its signer EOA only',
+      },
+      consent: {
+        recomputed: deps.recoverMessageAddress ? 'live (signatures recovered now, not trusted from the record)' : 'unverifiable: host did not provide recoverMessageAddress',
+        route: isTraderSeat ? 'owner-consent (Bloxchain 2.0.0 accounts do not implement ERC-1271) + on-chain owner() and KAVACH_TRADER role check' : 'signer-eoa (agent signature only)',
+        verified: deps.recoverMessageAddress ? verified : null,
+        agent: {
+          message: t.consentMessage,
+          signature: t.consent,
+          issued: m?.[5] ?? null,
+          recoveredSigner: recovered,
+          expectedSigner: signer,
+          messageMatches: msgOk,
+          valid: agentOk,
+        },
+        owner,
+      },
+      paymentPreference: { record: pay, valid: payValid, payToMatchesAccount: payValid && eq(pay.payTo, account), expectedPayTo: account },
+    };
+  }
 
   async function getFleet(): Promise<ToolResult> {
     const ur = A.ens.universalResolver as Hex;
@@ -422,9 +533,12 @@ export function createReadTools(deps: CoreDeps) {
               .replace('<interopAddress>', A.ens.erc8004.interopAddress)
               .replace('<agentId>', id)
           : undefined;
-        const account = (A.accounts as Record<string, string>)[label];
+        const account = ((A.accounts as Record<string, any>)[label] ?? (A.accounts as Record<string, any>).signers?.[label]) as string;
         const isTraderSeat = (TRADERS as readonly string[]).includes(label);
-        const [addr, status, role, model, reg, isTrader, frozen, isSlot] = await Promise.all([
+        const consentTexts = Promise.all(
+          (Object.entries(CONSENT_KEYS) as [keyof typeof CONSENT_KEYS, string][]).map(async ([k, key]) => [k, (await text(ens, key)).v] as const)
+        ).then((e) => Object.fromEntries(e) as Record<keyof typeof CONSENT_KEYS, string | null>);
+        const [addr, status, role, model, reg, isTrader, frozen, isSlot, ops] = await Promise.all([
           settle(client.getEnsAddress({ name: deps.normalize(ens), universalResolverAddress: ur })),
           text(ens, 'kavach.status'),
           text(ens, 'kavach.role'),
@@ -433,6 +547,7 @@ export function createReadTools(deps: CoreDeps) {
           isTraderSeat ? settle(cfgRead<boolean>('isTrader', [account])) : Promise.resolve({ v: null as boolean | null }),
           isTraderSeat ? settle(cfgRead<boolean>('frozen', [account])) : Promise.resolve({ v: null as boolean | null }),
           isTraderSeat ? settle(cfgRead<boolean>('isSlot', [account])) : Promise.resolve({ v: null as boolean | null }),
+          consentTexts.then((t) => operated(label, ens, t)),
         ]);
         const errs = [addr, status, role, model, reg].map((r) => ('err' in r ? r.err : undefined)).filter(Boolean);
         return {
@@ -453,6 +568,9 @@ export function createReadTools(deps: CoreDeps) {
                 unactivatedSlot: isSlot.v,
               }
             : { signer: account },
+          accounts: ops.accounts,
+          consent: ops.consent,
+          paymentPreference: ops.paymentPreference,
           ...(errs.length ? { ensErrors: errs } : {}),
         };
       })
