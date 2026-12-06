@@ -8,6 +8,11 @@ AI agents trade on their own. Every action they take passes on-chain checks, one
 
 *Kavach* (कवच) means armour in Sanskrit.
 
+- **Live demo:** https://kavach-ebon.vercel.app
+- **Demo video:** TODO
+- **MCP endpoint:** https://kavach-ebon.vercel.app/api/mcp
+- **Prize tracks:** ENS (Best Integration of AI Agents with ENSv2) · Uniswap (Build with Uniswap) · Bloxchain (Best Governed Agentic App). Details [below](#prize-tracks).
+
 Built for **ETHGlobal Agentic Markets** (Dec 2026) on **Ethereum Sepolia**, using **ENSv2**, **Uniswap v3** and **Bloxchain Protocol**.
 
 ---
@@ -231,6 +236,8 @@ The dashboard discovers agents by their ENS names and shows a **Verified** badge
 - **The 24h time-lock lives in `Config`, not in the Bloxchain account.** Meta-transaction approvals skip the account's own delay, so a Bloxchain-side timelock alone would not delay a rule change. `Config`'s queue → 24h → execute path does, and the guardian can cancel. Using Bloxchain's native time-lock for ownership transfer is the next step.
 - **Owner and guardian are held by one person in this demo.** That is assumption 1 of the loss bound; production would use separate people or a multisig.
 
+Mentor review (Particle CS): integration confirmed on the current public `@bloxchain/contracts` 2.0.0 + `sdk` 2.0.2 with the official `BasicFactory`.
+
 Bloxchain Builder Feedback Form: completed. Written feedback is also in [`FEEDBACK.md`](FEEDBACK.md).
 
 ## Security model
@@ -312,8 +319,6 @@ Full tables: [`agents/TIER_EVIDENCE.md`](agents/TIER_EVIDENCE.md) and [`agents/A
 
 ## Demo
 
-Demo video: TODO
-
 The demo replays real incidents against the live system:
 
 1. **The number:** "Max fleet loss, next 24h: 130 kUSDC."
@@ -387,15 +392,23 @@ The per-workstream READMEs have full runbooks: `contracts/README.md` (deploy ord
 
 ## Known limitations
 
-- **Unaudited hackathon code.** B assumes Kavach's own contracts are correct.
-- **B excludes market risk.** Price moves are capped separately by position caps.
-- **Owner + guardian together can make any Bloxchain change instantly** (assumption 1). In the demo, one person holds both; in production they'd be separate people or a multisig.
-- **Standing allowance.** Each trader account approves the router up to the position cap per token, so a router bug could misuse up to that amount.
-- **Thin test pool.** A TWAP on a testnet pool is cheaper to move than on mainnet (assumption 4).
-- **Owner-mintable test tokens.** A compromised owner could mint and move the pool price, within the TWAP assumption.
-- **The root `kavach.eth` key** could rewrite identities (not funds). In production it belongs in a multisig.
-- **Single machine.** All agent keys run on one machine in the demo; production would separate them (HSM/TEE).
-- **A stolen guardian key can pause repeatedly** (denial of service, not loss). Pausing only stops trading; it cannot move funds or change rules.
+Kavach is **unaudited hackathon code**; B assumes its contracts are correct. An outside review of `contracts/src/` and our own review raised the points below. This is the same table as [/docs](dashboard/src/app/docs/page.tsx) on the dashboard. Also worth stating plainly: B excludes market risk (price moves are capped separately by position caps), and pausing only stops trading and cannot move funds or change rules.
+
+| Issue | Impact | Mitigation today | Planned fix |
+|---|---|---|---|
+| Position cap uses the account's raw token balance, so tokens sent directly to an agent count toward its cap | Griefing: an outsider can block an agent's buys by donating tokens. No loss; the bound is unaffected | Guardian can recall funds to the treasury | Track positions inside the router (Kavach trades only) |
+| A pending `TWAP_WINDOW` decrease isn't flagged critical on-chain | Weakens the s_max assumption behind the bound while queued | 24h time-lock, guardian can cancel; dashboard and MCP flag it amber | Count it in `criticalChangePending` and emit the flag in `BoundUpdated` |
+| Environmental rejections (fleet budget used up by other agents, position cap) count toward the 3-in-10-min auto-freeze | An innocent agent could be frozen | Agents preflight every trade and don't send ones that would hit `FLEET_CAP` or the position cap | Count only agent-fault rejections (bad pair, zero amount, slippage) |
+| FleetCap tracks up to 512 live entries; dust trades each take one | A compromised trader key could fill the window with dust: a liveness problem, not a loss | Guardian can freeze the agent | Minimum trade size |
+| `received` is measured by balance difference | Fee-on-transfer or rebasing tokens would undercount | By design: the pair allowlist only holds standard tokens, and undercounting fails closed (the trade reverts) | Keep the allowlist strict |
+| Thin test pool on Sepolia | The TWAP is easier to move than on a real pool | 30-min window, s_max floor, FleetCap | Deep pools in production |
+| ENS records are controlled by the owner EOA directly, not by the time-lock or the two-person rule | A stolen owner key can rewrite ENS records instantly (e.g. point `agent-endpoint[mcp]` at a malicious server). Funds stay safe, since enforcement reads Config, but discovery is affected | The dashboard checks ENS limits against Config and flags drift; MCP clients should pin the endpoint | Move ENS resolver ownership to the treasury Bloxchain account (owner signs, guardian submits) |
+| Demo key custody: the owner and guardian keystores sit on one laptop | Assumption 1 (not compromised together) doesn't hold for this demo deployment | Testnet only | Guardian on separate hardware or a Safe multisig run by different people |
+| MEV can capture up to the slippage floor | On a public mempool, sandwich bots may take close to s_max (1%) on each trade. The bound still holds, but it becomes a typical cost, not a rare worst case | None yet | Private orderflow (e.g. a protected RPC) for the relayer; tighter s_max on deep pools |
+| Guardian is a single key | If it's lost: no tier-3 approvals, cancels or admin broadcasts. If it's inactive, a queued change executes after 24h. If it's stolen, it can pause the fleet repeatedly (denial of service, not loss) | Pause is instant; pausing only stops trading and cannot move funds or change rules | Multisig guardian + backup guardian + alerts on `RuleChangeQueued` |
+| Single relayer | It can't move funds (it only submits signed messages), but it can censor or delay agents | Agents surface failed submissions | Several relayers holding the relayer role |
+| `cloneBlox` needs about 77M gas | May not fit in a mainnet block | Testnet only | Lighter factory or proxy-based clones for mainnet |
+| MCP endpoint rate limit is per serverless instance | Effective limit can exceed 30/min across Vercel instances | Results cached 10s; endpoint is read-only | Shared store (e.g. Redis/KV) for the counter |
 
 ## Prize tracks
 
