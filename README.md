@@ -21,16 +21,18 @@ Built for **ETHGlobal Agentic Markets** (Dec 2026) on **Ethereum Sepolia**, usin
 5. [The agents](#the-agents)
 6. [Smart contracts](#smart-contracts)
 7. [Identity with ENSv2](#identity-with-ensv2)
-8. [Security model](#security-model)
-9. [Why not just use Zodiac Roles?](#why-not-just-use-zodiac-roles)
-10. [Testing and evidence](#testing-and-evidence)
-11. [Demo](#demo)
-12. [Deployed on Sepolia](#deployed-on-sepolia)
-13. [Repository layout](#repository-layout)
-14. [Running it](#running-it)
-15. [Known limitations](#known-limitations)
-16. [Prize tracks](#prize-tracks)
-17. [Built with](#built-with)
+8. [Uniswap integration](#uniswap-integration)
+9. [Bloxchain integration](#bloxchain-integration)
+10. [Security model](#security-model)
+11. [Why not just use Zodiac Roles?](#why-not-just-use-zodiac-roles)
+12. [Testing and evidence](#testing-and-evidence)
+13. [Demo](#demo)
+14. [Deployed on Sepolia](#deployed-on-sepolia)
+15. [Repository layout](#repository-layout)
+16. [Running it](#running-it)
+17. [Known limitations](#known-limitations)
+18. [Prize tracks](#prize-tracks)
+19. [Built with](#built-with)
 
 ---
 
@@ -190,6 +192,47 @@ Every agent is a name under `kavach.eth` on **ENSv2 (Sepolia)**, with its own **
 
 The dashboard discovers agents by their ENS names and shows a **Verified** badge when ENS limits match the on-chain Config.
 
+## Uniswap integration
+
+**What we use.** Every trade is a real Uniswap v3 swap on Sepolia: `KavachRouter` calls `SwapRouter02.exactInputSingle` on the kUSDC/kWETH 0.3% pool. The pool's own `observe()` oracle supplies the 30-minute TWAP, and that TWAP (not anything the agent says) sets the minimum output. We use the Uniswap v3 factory and position manager only to create and seed the pool. Feedback on the experience is in [`FEEDBACK.md`](FEEDBACK.md).
+
+| What | Where (permalinks pinned to `481a5a8`) |
+|---|---|
+| Swap call: `SwapRouter02.exactInputSingle` | [`contracts/src/KavachRouter.sol#L269-L279`](https://github.com/adityagavane47/Kavach/blob/481a5a8ac26b403608a0ecddd4d6b047232f5b0b/contracts/src/KavachRouter.sol#L269-L279) |
+| Recipient is the caller: `account = msg.sender` in `propose`, then `recipient: op.account` in the swap. There is no recipient parameter | [`contracts/src/KavachRouter.sol#L104`](https://github.com/adityagavane47/Kavach/blob/481a5a8ac26b403608a0ecddd4d6b047232f5b0b/contracts/src/KavachRouter.sol#L104), [`contracts/src/KavachRouter.sol#L274`](https://github.com/adityagavane47/Kavach/blob/481a5a8ac26b403608a0ecddd4d6b047232f5b0b/contracts/src/KavachRouter.sol#L274) |
+| `minOut = max(agent minOut, TWAP × (1 − s_max))` (agents can raise it, never lower it) | [`contracts/src/lib/KavachChecks.sol#L67-L70`](https://github.com/adityagavane47/Kavach/blob/481a5a8ac26b403608a0ecddd4d6b047232f5b0b/contracts/src/lib/KavachChecks.sol#L67-L70), applied at [`contracts/src/KavachRouter.sol#L260`](https://github.com/adityagavane47/Kavach/blob/481a5a8ac26b403608a0ecddd4d6b047232f5b0b/contracts/src/KavachRouter.sol#L260) |
+| Output verified by balance delta, reverts on shortfall | [`contracts/src/KavachRouter.sol#L270-L281`](https://github.com/adityagavane47/Kavach/blob/481a5a8ac26b403608a0ecddd4d6b047232f5b0b/contracts/src/KavachRouter.sol#L270-L281) |
+| `TwapOracle`: `IUniswapV3Pool.observe` | [`contracts/src/lib/TwapOracle.sol#L27`](https://github.com/adityagavane47/Kavach/blob/481a5a8ac26b403608a0ecddd4d6b047232f5b0b/contracts/src/lib/TwapOracle.sol#L27); quote at [`contracts/src/lib/TwapOracle.sol#L43`](https://github.com/adityagavane47/Kavach/blob/481a5a8ac26b403608a0ecddd4d6b047232f5b0b/contracts/src/lib/TwapOracle.sol#L43) |
+| Pair + fee allowlist: `Config.poolFor`, checked in the router | [`contracts/src/Config.sol#L257-L259`](https://github.com/adityagavane47/Kavach/blob/481a5a8ac26b403608a0ecddd4d6b047232f5b0b/contracts/src/Config.sol#L257-L259), [`contracts/src/KavachRouter.sol#L237`](https://github.com/adityagavane47/Kavach/blob/481a5a8ac26b403608a0ecddd4d6b047232f5b0b/contracts/src/KavachRouter.sol#L237) |
+| Off-chain tick math (Uniswap `TickMath` / `OracleLibrary.getQuoteAtTick` ported to TypeScript, used by the MCP server to preview a TWAP) | [`mcp/src/readcore.ts#L147-L180`](https://github.com/adityagavane47/Kavach/blob/481a5a8ac26b403608a0ecddd4d6b047232f5b0b/mcp/src/readcore.ts#L147-L180), TWAP use at [`mcp/src/readcore.ts#L784-L799`](https://github.com/adityagavane47/Kavach/blob/481a5a8ac26b403608a0ecddd4d6b047232f5b0b/mcp/src/readcore.ts#L784-L799) |
+
+**Uniswap contracts on Sepolia** (from [`shared/addresses.json`](shared/addresses.json)):
+
+| Contract | Address |
+|---|---|
+| kUSDC / kWETH pool (0.3%) | [`0x5e3B9D09040E4F63a53F619ad0EC26CcfAF87B66`](https://sepolia.etherscan.io/address/0x5e3B9D09040E4F63a53F619ad0EC26CcfAF87B66) |
+| SwapRouter02 | [`0x3bFA4769FB09eefC5a80d6E87c3B9C650f7Ae48E`](https://sepolia.etherscan.io/address/0x3bFA4769FB09eefC5a80d6E87c3B9C650f7Ae48E) |
+| UniswapV3Factory | [`0x0227628f3F023bb0B980b67D528571c95c6DaC1c`](https://sepolia.etherscan.io/address/0x0227628f3F023bb0B980b67D528571c95c6DaC1c) |
+| NonfungiblePositionManager | [`0x1238536071E1c677A632429e3655c799b22cDA52`](https://sepolia.etherscan.io/address/0x1238536071E1c677A632429e3655c799b22cDA52) |
+| QuoterV2 | [`0xEd1f6473345F45b75F8179591dd5bA1888cf2FB3`](https://sepolia.etherscan.io/address/0xEd1f6473345F45b75F8179591dd5bA1888cf2FB3) |
+| kUSDC (test token) | [`0x93D8b86374EbBC351ae6f0D0f2857d98BED63f58`](https://sepolia.etherscan.io/address/0x93D8b86374EbBC351ae6f0D0f2857d98BED63f58) |
+| kWETH (test token) | [`0xaa567816bDe65b9D14f3c8A8721721F4a29d280A`](https://sepolia.etherscan.io/address/0xaa567816bDe65b9D14f3c8A8721721F4a29d280A) |
+
+## Bloxchain integration
+
+**Versions and official deployment.** `@bloxchain/contracts` **2.0.0** and `@bloxchain/sdk` **2.0.2**. Every governed account is cloned from Bloxchain's official `BasicFactory` at [`0xd0B7fb73518a6F02A06213c909EcB9F410C48Da8`](https://sepolia.etherscan.io/address/0xd0B7fb73518a6F02A06213c909EcB9F410C48Da8) (implementation [`0xcD82b509a099B69e612eBC8c20bBe9f900b17402`](https://sepolia.etherscan.io/address/0xcD82b509a099B69e612eBC8c20bBe9f900b17402)).
+
+**Architecture.**
+
+- **One governed account per agent, plus a treasury account** (`treasury`, `alpha`, `gamma`, `delta`).
+- **RuntimeRBAC: the trader signs, the relayer submits.** An agent key can only sign a meta-transaction for its own account. A separate relayer key submits it.
+- **GuardController whitelists exactly one function:** `KavachRouter.propose`. Everything else (token transfers, approvals, direct Uniswap calls) reverts on-chain.
+- **`Config` is owned by the treasury governed account.** The owner signs and the guardian submits any change (two-person rule).
+- **The 24h time-lock lives in `Config`, not in the Bloxchain account.** Meta-transaction approvals skip the account's own delay, so a Bloxchain-side timelock alone would not delay a rule change. `Config`'s queue → 24h → execute path does, and the guardian can cancel. Using Bloxchain's native time-lock for ownership transfer is the next step.
+- **Owner and guardian are held by one person in this demo.** That is assumption 1 of the loss bound; production would use separate people or a multisig.
+
+Bloxchain Builder Feedback Form: completed. Written feedback is also in [`FEEDBACK.md`](FEEDBACK.md).
+
 ## Security model
 
 **Attacks on an agent:**
@@ -250,7 +293,26 @@ KavachRouter's checks are written as pure functions so they can later be ported 
   - A full role matrix confirms each signer can write only its own `kavach.status`; every other write reverts.
 - **Agent runtime.** 14 tests on a Sepolia fork with a mock LLM (no API spend), covering all four demo attacks.
 
+**On-chain evidence (Sepolia).** Transactions from the live deployment:
+
+| What happened | Transactions |
+|---|---|
+| Tier 2 (1,000 kUSDC): held, risk co-signs, executes (op 2) | [`propose`](https://sepolia.etherscan.io/tx/0xac12b69af615f9ccf2c6c3d29c4cbb293864ab07b57552ae2979a1aae39a4d63) → [`risk approve + execute`](https://sepolia.etherscan.io/tx/0x10686d919a4f9f52d53043febf3babaf14e74f5e55ba49b01868d991d0ce53f9) |
+| Tier 3 (2,500 kUSDC): held, guardian approves, executes (op 3) | [`propose`](https://sepolia.etherscan.io/tx/0x81fbd60c1ab82c06bbb5303ec49939d39dbca224cedbc98fe27e44cb887638fc) → [`guardian approve + execute`](https://sepolia.etherscan.io/tx/0xfd7adfc1f9d7b27a19111af782941657bf48e126ebeea3a8bc616e56bb286045) |
+| Op 5 held → approved and executed by the guardian | [`propose, held`](https://sepolia.etherscan.io/tx/0x571b33b827df0d7a4c769bb9d427d13217ff6eb2a93e953470c6a1fb90886aeb) → [`approve + execute`](https://sepolia.etherscan.io/tx/0x279210d882bc377d8dec6876c7dce91290fc1271e9000451065031849f585329) |
+| Op 6 held → approved and executed by the guardian | [`propose, held`](https://sepolia.etherscan.io/tx/0x5fec26980fe163d2db2644be526adb7201f85a16c5ce8889c77aa6efda545d55) → [`approve + execute`](https://sepolia.etherscan.io/tx/0xea6d96837cd3b09982da3d9574eec1ecf30bf09c550b646e2de1d58feaffbf7a) |
+| Time-locked `UNPAUSE` queued, then executed after 24h | [`queued`](https://sepolia.etherscan.io/tx/0x32731fd930440ad29abcce42a635140edaaf5884b64ba27c9f5d955c9fe3a845) → [`executed`](https://sepolia.etherscan.io/tx/0x0710df217c07d646154d7484cc64cff8456ffa983c695a4681d6410224dce9a8) |
+| Time-locked `HOLD_PERIOD` change queued, then executed after 24h | [`queued`](https://sepolia.etherscan.io/tx/0x311329fe39085d41f556eecbacdb2a419d11c2e78e3facff1d95f6eb9437054a) → [`executed`](https://sepolia.etherscan.io/tx/0x93ca8b2edbf9b4c7204a5b5fad32f5844b1c1b5556509c77ad23c63329b9bf39) |
+| Stolen-admin replay: `C_FLEET` raised to 1,000,000 kUSDC is queued (published bound 130 → 13,000), the guardian cancels, bound back to 130 | [`queued`](https://sepolia.etherscan.io/tx/0x0ad3e00500f3cf4ad3f304a6852414a325f24f31b56d694fe67d015c67ea5e4f) → [`cancelled`](https://sepolia.etherscan.io/tx/0xcd9c5684d1e54de746d6ec13fa17d5de5c4307564f10e2ddae97c7dc05d7340c) |
+| ENS: `kavach.limits` updated to mirror the new Config | [`0xe9d5640a…85d489`](https://sepolia.etherscan.io/tx/0xe9d5640a8d16de58f32363735dbd11ef5955caef8aadbe70e2744d771185d489) |
+| ENS: agents' operated accounts, signed consent and payment preference (shown for `risk.kavach.eth`) | [`kavach.accounts`](https://sepolia.etherscan.io/tx/0xf36a6fa66c041c7f2cf85b9541f5100ea2d6b4231fc129fa00dbf3d2949602a5), [`kavach.paymentPreference`](https://sepolia.etherscan.io/tx/0x053a573df43774f465b8af089762dbf16e25e6e5961425425efb9f8f0b6d4646), [`kavach.accounts.consent`](https://sepolia.etherscan.io/tx/0xefe0bb4c0ea13ba045b7648d7bd925f6725807091104df30436b5b35deef9e42), [`consentMessage`](https://sepolia.etherscan.io/tx/0x0d6b3c2aae87155ebf241af3ccf0acadfb65f3c86a89f26672fc7357f3a9dd62) |
+| Hijacked `gamma`: transfer reverts (`NoPermission`); off-allowlist fee tier rejected by the router | [`transfer revert`](https://sepolia.etherscan.io/tx/0xa9a334154c38ec1e1748e28169bb4b3e1fefde2a10d5fd0b13db40ca79543da2), [`PAIR_NOT_ALLOWED`](https://sepolia.etherscan.io/tx/0x8b5aa8547b790603d86c1052feb1fd22dcc4e811168f69bf86fb38f0f622490d) |
+
+Full tables: [`agents/TIER_EVIDENCE.md`](agents/TIER_EVIDENCE.md) and [`agents/ATTACK_EVIDENCE.md`](agents/ATTACK_EVIDENCE.md). The attacker address received 0 kUSDC throughout.
+
 ## Demo
+
+Demo video: TODO
 
 The demo replays real incidents against the live system:
 
@@ -333,6 +395,7 @@ The per-workstream READMEs have full runbooks: `contracts/README.md` (deploy ord
 - **Owner-mintable test tokens.** A compromised owner could mint and move the pool price, within the TWAP assumption.
 - **The root `kavach.eth` key** could rewrite identities (not funds). In production it belongs in a multisig.
 - **Single machine.** All agent keys run on one machine in the demo; production would separate them (HSM/TEE).
+- **A stolen guardian key can pause repeatedly** (denial of service, not loss). Pausing only stops trading; it cannot move funds or change rules.
 
 ## Prize tracks
 
