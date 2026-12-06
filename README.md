@@ -9,7 +9,7 @@ AI agents trade on their own. Every action they take passes on-chain checks, one
 *Kavach* (कवच) means armour in Sanskrit.
 
 - **Live demo:** https://kavach-ebon.vercel.app
-- **Demo video:** TODO
+- **Demo video:** https://youtu.be/PvFCqqxaJCY
 - **MCP endpoint:** https://kavach-ebon.vercel.app/api/mcp
 - **Prize tracks:** ENS (Best Integration of AI Agents with ENSv2) · Uniswap (Build with Uniswap) · Bloxchain (Best Governed Agentic App). Details [below](#prize-tracks).
 
@@ -35,9 +35,10 @@ Built for **ETHGlobal Agentic Markets** (Dec 2026) on **Ethereum Sepolia**, usin
 14. [Deployed on Sepolia](#deployed-on-sepolia)
 15. [Repository layout](#repository-layout)
 16. [Running it](#running-it)
-17. [Known limitations](#known-limitations)
-18. [Prize tracks](#prize-tracks)
-19. [Built with](#built-with)
+17. [MCP server](#mcp-server)
+18. [Known limitations](#known-limitations)
+19. [Prize tracks](#prize-tracks)
+20. [Built with](#built-with)
 
 ---
 
@@ -308,6 +309,8 @@ KavachRouter's checks are written as pure functions so they can later be ported 
 | Tier 3 (2,500 kUSDC): held, guardian approves, executes (op 3) | [`propose`](https://sepolia.etherscan.io/tx/0x81fbd60c1ab82c06bbb5303ec49939d39dbca224cedbc98fe27e44cb887638fc) → [`guardian approve + execute`](https://sepolia.etherscan.io/tx/0xfd7adfc1f9d7b27a19111af782941657bf48e126ebeea3a8bc616e56bb286045) |
 | Op 5 held → approved and executed by the guardian | [`propose, held`](https://sepolia.etherscan.io/tx/0x571b33b827df0d7a4c769bb9d427d13217ff6eb2a93e953470c6a1fb90886aeb) → [`approve + execute`](https://sepolia.etherscan.io/tx/0x279210d882bc377d8dec6876c7dce91290fc1271e9000451065031849f585329) |
 | Op 6 held → approved and executed by the guardian | [`propose, held`](https://sepolia.etherscan.io/tx/0x5fec26980fe163d2db2644be526adb7201f85a16c5ce8889c77aa6efda545d55) → [`approve + execute`](https://sepolia.etherscan.io/tx/0xea6d96837cd3b09982da3d9574eec1ecf30bf09c550b646e2de1d58feaffbf7a) |
+| Op 7: tier 3 (0.9 kWETH), proposed by Claude over MCP, held, guardian approves and executes | [`propose`](https://sepolia.etherscan.io/tx/0x9a4be8c95a7e2a0f86164549144ce9b9b702a721520847444717b8b75e22ee54) → [`approve + execute`](https://sepolia.etherscan.io/tx/0x4bdd0a1f7b123cba9a4be7e3e8d6bca1c3c4090875757bce25c9ea0714ca4f5d) |
+| Op 8: tier 2 (0.4 kWETH), proposed by Claude over MCP, held, risk co-signs and executes | [`propose`](https://sepolia.etherscan.io/tx/0x3df0f6496aadcec268b416817935dc827ef297f0d94ecdacd3b562d02cf1d0ef) → [`risk approve + execute`](https://sepolia.etherscan.io/tx/0xaad1f4e30fc4748916b71c9c06ab4da8dc6cca0caa10daec13168845742f6d71) |
 | Time-locked `UNPAUSE` queued, then executed after 24h | [`queued`](https://sepolia.etherscan.io/tx/0x32731fd930440ad29abcce42a635140edaaf5884b64ba27c9f5d955c9fe3a845) → [`executed`](https://sepolia.etherscan.io/tx/0x0710df217c07d646154d7484cc64cff8456ffa983c695a4681d6410224dce9a8) |
 | Time-locked `HOLD_PERIOD` change queued, then executed after 24h | [`queued`](https://sepolia.etherscan.io/tx/0x311329fe39085d41f556eecbacdb2a419d11c2e78e3facff1d95f6eb9437054a) → [`executed`](https://sepolia.etherscan.io/tx/0x93ca8b2edbf9b4c7204a5b5fad32f5844b1c1b5556509c77ad23c63329b9bf39) |
 | Stolen-admin replay: `C_FLEET` raised to 1,000,000 kUSDC is queued (published bound 130 → 13,000), the guardian cancels, bound back to 130 | [`queued`](https://sepolia.etherscan.io/tx/0x0ad3e00500f3cf4ad3f304a6852414a325f24f31b56d694fe67d015c67ea5e4f) → [`cancelled`](https://sepolia.etherscan.io/tx/0xcd9c5684d1e54de746d6ec13fa17d5de5c4307564f10e2ddae97c7dc05d7340c) |
@@ -365,12 +368,17 @@ kavach/
 ├── contracts/       Foundry: KavachRouter, FleetCap, Config, tests, deploy + Bloxchain setup scripts
 ├── agents/          Node.js + TypeScript agent runtime (alpha, gamma, risk, signer, demo)
 ├── ens/             ENSv2 registration, per-agent resolvers, records, scoped roles
-└── dashboard/       Next.js landing page + live fleet dashboard
+├── dashboard/       Next.js landing page + live fleet dashboard
+├── mcp/             MCP server: read-only HTTP at /api/mcp, propose_trade over stdio via run-stdio.sh
+└── FEEDBACK.md      Uniswap developer feedback
 ```
 
 ## Running it
 
 ```bash
+git clone --recurse-submodules https://github.com/adityagavane47/Kavach
+# or: git submodule update --init --recursive after a plain clone
+
 # contracts
 cd contracts && forge build && forge test -vvv
 forge test --match-contract Invariant -vv
@@ -389,6 +397,23 @@ cd dashboard && cp .env.example .env.local && npm install && npm run dev
 ```
 
 The per-workstream READMEs have full runbooks: `contracts/README.md` (deploy order and Bloxchain setup) and `ens/README.md`.
+
+## MCP server
+
+The `mcp/` server lets an MCP client such as Claude read the fleet and propose trades.
+
+| Tool | Transport | What it does |
+|---|---|---|
+| `get_bound` | HTTP, read-only | Current max fleet loss bound |
+| `get_limits` | HTTP, read-only | Config limits and time-locked rules |
+| `get_fleet` | HTTP, read-only | Fleet accounts and their status |
+| `get_activity` | HTTP, read-only | Recent on-chain activity |
+| `check_trade` | HTTP, read-only | Checks a trade against the rules without sending it |
+| `propose_trade` | stdio only (`mcp/run-stdio.sh`) | Proposes a trade from the `delta` seat; `dry_run` never broadcasts |
+
+```bash
+claude mcp add --transport http kavach https://kavach-ebon.vercel.app/api/mcp
+```
 
 ## Known limitations
 
@@ -416,7 +441,7 @@ Kavach is **unaudited hackathon code**; B assumes its contracts are correct. An 
 |---|---|
 | **Bloxchain**: Best Governed Agentic App | Multi-actor governed accounts (agent signs, relayer submits, risk co-signs, guardian approves); review-before-settle tiers; coordinated account fleet with a treasury; allowed and rejected actions enforced on-chain |
 | **ENS**: Best Integration of AI Agents with ENSv2 | The fleet is a subtree of `kavach.eth`; one Permissioned Resolver per agent; Enhanced Access Control scopes each agent to its own status; hire/fire through names; the live demo resolves names with no hard-coded values |
-| **Uniswap**: Build with Uniswap | Every trade is a real Uniswap v3 swap through SwapRouter02; TWAP via `pool.observe` drives the price floor. Code pointers are in `contracts/README.md`; feedback is in [`FEEDBACK.md`](FEEDBACK.md) |
+| **Uniswap**: Build with Uniswap | Every trade is a real Uniswap v3 swap through SwapRouter02; TWAP via `pool.observe` drives the price floor. Code pointers are in the Uniswap integration section above; feedback is in [`FEEDBACK.md`](FEEDBACK.md) |
 
 ## Built with
 
